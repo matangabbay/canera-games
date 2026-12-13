@@ -121,6 +121,7 @@ h2 { margin: 0 0 8px; font-size: 32px; }
 .game-players { font-size: 14px; color: #fca5a5; }
 .game-desc { font-size: 15px; color: #b6bdcc; line-height: 1.45; }
 .muted { color: #9aa3b5; margin: 12px 0 0; }
+.version { color: #5b6477; font-size: 12px; margin: 14px 0 0; }
 .error { color: #fca5a5; margin: 12px 0 0; line-height: 1.5; }
 .big-score { font-size: 48px; direction: ltr; font-weight: 800; margin: 8px 0; }
 

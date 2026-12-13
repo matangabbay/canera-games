@@ -8,6 +8,9 @@ import { duelGame } from "./games/duel.js";
 
 const GAMES = [xGame, duelGame];
 
+// Shown at the bottom of the menu, to see which version is running.
+const VERSION = "2026-12-13 · 5";
+
 const ui = {
   menu: $("menu"), list: $("game-list"), error: $("error"), hud: $("hud"), over: $("over"),
   again: $("btn-again"), toMenu: $("btn-menu"), flip: $("btn-flip"), exit: $("btn-exit"),
@@ -64,6 +67,7 @@ setFacing(camera.facing);
 
 function showMenu() {
   current = null;
+  if (updateReady) { location.reload(); return; }
   banner("");
   ui.hud.hidden = true;
   ui.over.hidden = true;
@@ -119,6 +123,56 @@ ui.flip.addEventListener("click", async () => {
   setFacing(camera.facing === "user" ? "environment" : "user");
   try { await startCamera(); } catch (err) { banner(errorText(err), "bad"); }
 });
+
+// ---------- Always up to date ----------
+// The home-screen app keeps old files and often resumes without reloading.
+// The service worker fetches fresh files; on top of that, when the app comes
+// back to the front we check whether any of its files changed and reload
+// (right away in the menu, or when returning to the menu after a game).
+
+let updateReady = false;
+let signature = null;
+
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch((e) => console.warn("SW", e));
+}
+
+function appFiles() {
+  const here = location.origin + location.pathname.replace(/[^/]*$/, "");
+  const files = new Set([here]);
+  for (const e of performance.getEntriesByType("resource")) {
+    const url = e.name.split("?")[0];
+    if (url.startsWith(here) && /\.(js|css)$/.test(url)) files.add(url);
+  }
+  return [...files].sort();
+}
+
+async function readSignature() {
+  const texts = await Promise.all(
+    appFiles().map((u) => fetch(`${u}?check=${Date.now()}`, { cache: "no-store" }).then((r) => (r.ok ? r.text() : ""))),
+  );
+  return texts.join("\n\u0000\n");
+}
+
+async function checkForUpdate() {
+  try {
+    const now = await readSignature();
+    if (signature == null) { signature = now; return; }
+    if (now !== signature) {
+      updateReady = true;
+      if (!current) location.reload();
+    }
+  } catch { /* offline: try again later */ }
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") checkForUpdate();
+});
+window.addEventListener("pageshow", (e) => { if (e.persisted) checkForUpdate(); });
+setInterval(() => { if (!current && document.visibilityState === "visible") checkForUpdate(); }, 60000);
+window.addEventListener("load", () => setTimeout(checkForUpdate, 1000));
+
+$("version").textContent = `גרסה ${VERSION}`;
 
 renderMenu();
 showMenu();
