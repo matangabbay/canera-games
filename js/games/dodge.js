@@ -102,17 +102,17 @@ function spawn(now, p) {
   if (kind === "jump") rect = { x0: 0, x1: W, y0: st.hip + 1.05 * len, y1: floor };
   else if (kind === "duck") rect = { x0: 0, x1: W, y0: Math.max(0, head - 0.8 * len), y1: st.sh - 0.05 * len };
   else {
-    const w = W * 0.36;
+    const w = W * 0.3;
     const cx = Math.min(W - w / 2, Math.max(w / 2, p.t.cx));
     rect = { x0: cx - w / 2, x1: cx + w / 2, y0: Math.max(0, head - 0.8 * len), y1: floor };
   }
   const ballY = (st.sh + st.hip) / 2 + 0.3 * len; // the ball flies at chest-belly height
 
-  const travel = Math.max(1300, 2600 - g.score * 50);
-  const impact = Math.max(now + travel, g.lastImpact + 900);
+  const travel = Math.max(2000, 3600 - g.score * 60);
+  const impact = Math.max(now + travel, g.lastImpact + 1300);
   g.lastImpact = impact;
   g.items.push({ kind, rect, ballY, spawnT: impact - travel, impactT: impact, done: false, ok: null, floor });
-  g.nextSpawn = now + Math.max(1000, 2400 - g.score * 50);
+  g.nextSpawn = now + Math.max(1400, 2800 - g.score * 50);
 }
 
 // Distance from the camera, moving linearly in time from START_D to PLAYER_D.
@@ -216,7 +216,8 @@ function drawFloor() {
 
 function itemAlpha(it, now) {
   const d = depthOf(it, now);
-  if (d <= PLAYER_D) return 0.35 + 0.6 * ((d - START_D) / (PLAYER_D - START_D));
+  // Still coming: see-through, so the player stays visible behind it.
+  if (d <= PLAYER_D) return 0.25 + 0.4 * ((d - START_D) / (PLAYER_D - START_D));
   return Math.max(0, 0.95 * (1 - (d - PLAYER_D) / (END_D - PLAYER_D)));
 }
 
@@ -234,7 +235,7 @@ function drawBox(it, d, alpha, c) {
   poly([f[1], f[2], b[2], b[1]], c(0.7));  // right
   poly(f, c(0.95, 0.85));
 
-  ctx.strokeStyle = `rgba(255,255,255,${0.7 * alpha})`;
+  ctx.strokeStyle = `rgba(255,255,255,${Math.min(1, alpha * 1.6)})`;
   ctx.lineWidth = 2;
   ctx.beginPath();
   f.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
@@ -269,6 +270,30 @@ function drawBall(it, d, alpha) {
   ctx.arc(c.x, c.y, rad, 0, Math.PI * 2);
   ctx.fillStyle = grad;
   ctx.fill();
+  ctx.strokeStyle = `rgba(255,255,255,${0.8 * Math.min(1, alpha * 1.6)})`;
+  ctx.lineWidth = 3;
+  ctx.stroke();
+}
+
+// Dashed outline where the object will hit: the object shrinks onto it, and
+// the moment it fits the outline is the moment of impact.
+function drawTarget(it, d) {
+  const r = it.rect;
+  const [R, G, B] = KINDS[it.kind].rgb;
+  const k = Math.min(1, Math.max(0, (d - START_D) / (PLAYER_D - START_D)));
+  ctx.save();
+  ctx.setLineDash([14, 10]);
+  ctx.lineDashOffset = -d * 40;
+  ctx.lineWidth = 4 + 3 * k;
+  ctx.strokeStyle = `rgba(${R},${G},${B},${0.45 + 0.5 * k})`;
+  ctx.beginPath();
+  if (it.kind === "side") {
+    ctx.arc((r.x0 + r.x1) / 2, it.ballY, (r.x1 - r.x0) / 2, 0, Math.PI * 2);
+  } else {
+    ctx.rect(r.x0 + 4, r.y0, r.x1 - r.x0 - 8, r.y1 - r.y0);
+  }
+  ctx.stroke();
+  ctx.restore();
 }
 
 function drawItem(it, now) {
@@ -279,6 +304,7 @@ function drawItem(it, now) {
   const c = (k, a = 1) =>
     `rgba(${Math.min(255, Math.round(R * k))},${Math.min(255, Math.round(G * k))},${Math.min(255, Math.round(B * k))},${a * alpha})`;
 
+  if (!it.done) drawTarget(it, d);
   if (it.kind === "side") drawBall(it, d, alpha);
   else drawBox(it, d, alpha, c);
 

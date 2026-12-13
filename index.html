@@ -37,8 +37,18 @@
         <button class="seg" data-facing="environment">מצלמה אחורית</button>
       </div>
       <div id="game-list"></div>
+      <div id="menu-extra"></div>
       <p class="error" id="error" hidden></p>
       <p class="version" id="version"></p>
+    </div>
+  </section>
+
+  <!-- Records (opened from the menu) -->
+  <section class="overlay" id="records" hidden>
+    <div class="card">
+      <h2 id="records-title"></h2>
+      <div id="records-body"></div>
+      <button class="secondary" id="btn-records-close">סגור</button>
     </div>
   </section>
 
@@ -48,6 +58,7 @@
       <h2 id="over-title"></h2>
       <p class="big-score" id="over-big"></p>
       <p class="muted" id="over-sub"></p>
+      <div id="over-extra"></div>
       <button class="primary" id="btn-again">שחק שוב</button>
       <button class="secondary" id="btn-menu">לתפריט המשחקים</button>
     </div>

@@ -374,6 +374,7 @@ export const sfx = {
 const ui = {
   banner: $("banner"), hudA: $("hud-a"), hudB: $("hud-b"),
   over: $("over"), overTitle: $("over-title"), overBig: $("over-big"), overSub: $("over-sub"), hud: $("hud"),
+  overExtra: $("over-extra"),
 };
 
 export function banner(text, kind = "") {
@@ -387,11 +388,13 @@ export function hud(a, b) {
   ui.hudB.textContent = b;
 }
 
-export function showOver(title, big, sub) {
+// extra: an optional element (e.g. a records table) shown under the text.
+export function showOver(title, big, sub, extra) {
   banner("");
   ui.overTitle.textContent = title;
   ui.overBig.textContent = big;
   ui.overSub.textContent = sub || "";
+  ui.overExtra.replaceChildren(...(extra ? [extra] : []));
   ui.hud.hidden = true;
   ui.over.hidden = false;
 }

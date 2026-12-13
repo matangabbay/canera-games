@@ -1,0 +1,372 @@
+// "מרוץ": run in place! Every time a knee comes up (left, right, left...) it
+// counts as a step. The faster the steps, the faster the runner on the track.
+// One player runs against the clock; two players race each other. Finish
+// times go into a records table kept on the phone.
+
+import {
+  DEMO, view, ctx, bodies, poseStamp, torso, demo, fakeBody, drawSkeleton, bigText, sfx, banner, hud, showOver,
+} from "../core.js";
+import { createGate } from "./gate.js";
+
+const gate = createGate();
+
+const DIST = 100;          // meters
+const STRIDE = 1.5;        // meters per step
+const CADENCE_MS = 1200;   // steps are counted over this window to get the speed
+const LIFT = 0.15;         // knee higher than the other by this much (torso lengths) = a step
+const MAX_MS = 90000;      // give up after this long
+const DONE_MS = 1800;      // pause on the finish before the results
+const RECORDS_KEY = "race-records";
+const RECORDS_SHOWN = 10;
+
+const PLAYERS = [
+  { name: "הכחול", color: "#60a5fa", emoji: "🔵" },
+  { name: "הכתום", color: "#fb923c", emoji: "🟠" },
+];
+
+const g = {
+  state: "calibrate", runners: [], t0: 0, doneAt: 0, lastStamp: -1, lastFrame: 0,
+};
+
+// ---------- Records ----------
+
+function loadRecords() {
+  try { return JSON.parse(localStorage.getItem(RECORDS_KEY)) || []; } catch { return []; }
+}
+function saveRecord(rec) {
+  const list = [...loadRecords(), rec].sort((a, b) => a.ms - b.ms).slice(0, 50);
+  localStorage.setItem(RECORDS_KEY, JSON.stringify(list));
+  return list.findIndex((r) => r.id === rec.id) + 1; // place in the table
+}
+
+const fmt = (ms) => (ms / 1000).toFixed(2);
+
+function recordsTable(highlight = []) {
+  const list = loadRecords().slice(0, RECORDS_SHOWN);
+  if (!list.length) {
+    const p = document.createElement("p");
+    p.className = "records-empty";
+    p.textContent = "עוד אין זמנים. רוצו כדי לקבוע שיא ראשון!";
+    return p;
+  }
+  const table = document.createElement("table");
+  table.className = "records";
+  const head = table.createTHead().insertRow();
+  for (const h of ["#", "זמן (שנ')", "מרוץ", "תאריך"]) {
+    const th = document.createElement("th");
+    th.textContent = h;
+    head.appendChild(th);
+  }
+  const body = table.createTBody();
+  list.forEach((r, i) => {
+    const tr = body.insertRow();
+    if (highlight.includes(r.id)) tr.className = "mine";
+    const medal = ["🥇", "🥈", "🥉"][i] || String(i + 1);
+    const when = new Date(r.date).toLocaleDateString("he-IL", { day: "numeric", month: "numeric" });
+    for (const v of [medal, fmt(r.ms), r.mode === "solo" ? "לבד" : `תחרות ${r.who}`, when]) {
+      tr.insertCell().textContent = v;
+    }
+  });
+  return table;
+}
+
+// ---------- Players & steps ----------
+
+// Bodies with a torso, the biggest first (at most two), then left to right.
+function visible(now) {
+  return bodies(now)
+    .map((b) => ({ b, t: torso(b) }))
+    .filter((p) => p.t)
+    .sort((a, b) => b.t.len - a.t.len)
+    .slice(0, 2)
+    .sort((a, b) => a.t.cx - b.t.cx);
+}
+
+// Match the bodies seen now to the runners, by position on the screen.
+function assign(list) {
+  const rs = g.runners;
+  if (list.length === rs.length) return list.map((p, i) => [rs[i], p]);
+  return list.map((p) => {
+    const r = rs.reduce((a, r2) => (Math.abs(r2.cx - p.t.cx) < Math.abs(a.cx - p.t.cx) ? r2 : a));
+    return [r, p];
+  });
+}
+
+// Height difference between the knees (ankles if knees are hidden), in torso lengths.
+function kneeDiff(p) {
+  const [l, r] = p.b[25] && p.b[26] ? [p.b[25], p.b[26]] : [p.b[27], p.b[28]];
+  if (!l || !r) return null;
+  return (l.y - r.y) / p.t.len; // negative = left knee higher
+}
+
+function step(r, p, t) {
+  r.cx = p.t.cx;
+  r.body = p.b;
+  const d = kneeDiff(p);
+  if (d == null) return;
+  r.diff = d;
+  const side = d < -LIFT ? "L" : d > LIFT ? "R" : null;
+  if (side && side !== r.side) {
+    r.side = side;
+    if (g.state === "race" && r.finish == null) r.steps.push(t);
+  }
+}
+
+function newRunner(i, p) {
+  return { ...PLAYERS[i], cx: p.t.cx, body: p.b, side: null, diff: 0, steps: [], v: 0, dist: 0, finish: null };
+}
+
+// ---------- Flow ----------
+
+function startRace(now) {
+  const list = visible(now);
+  const n = Math.max(1, list.length);
+  g.runners = list.length ? list.map((p, i) => newRunner(i, p)) : [newRunner(0, { t: { cx: view.W / 2 }, b: [] })];
+  g.solo = n === 1;
+  g.t0 = now;
+  g.lastFrame = now;
+  g.state = "race";
+  banner("רוצו! 🏃💨", "good");
+  setTimeout(() => { if (g.state === "race") banner(""); }, 1200);
+  sfx.bang();
+  updateHud();
+}
+
+function updateHud() {
+  const best = loadRecords()[0];
+  if (g.solo !== false && g.runners.length <= 1) hud(`🏆 ${best ? fmt(best.ms) : "—"}`, `🏃 ${DIST} מ'`);
+  else hud(`🔵 נגד 🟠`, `🏃 ${DIST} מ'`);
+}
+
+function finishRace() {
+  g.state = "over";
+  const date = new Date().toISOString();
+  const ids = [];
+  const places = g.runners.map((r) => {
+    if (r.finish == null) return null;
+    const rec = { id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, ms: r.finish, date, mode: g.solo ? "solo" : "duel", who: r.emoji };
+    ids.push(rec.id);
+    return saveRecord(rec);
+  });
+  const table = recordsTable(ids);
+
+  if (g.solo) {
+    const r = g.runners[0];
+    if (r.finish == null) {
+      showOver("הזמן נגמר ⏱", `${Math.floor(r.dist)} מ'`, "נסו לרוץ מהר יותר כדי להגיע לסיום", table);
+    } else {
+      const place = places[0];
+      showOver(place === 1 ? "🏆 שיא חדש!" : "🏁 סיימת!", `${fmt(r.finish)} שנ'`, `מקום ${place} בטבלת השיאים`, table);
+    }
+    return;
+  }
+  const done = g.runners.filter((r) => r.finish != null).sort((a, b) => a.finish - b.finish);
+  const title = done.length ? `${done[0].name} ניצח! 🏆` : "אף אחד לא סיים ⏱";
+  const big = g.runners.map((r) => `${r.emoji} ${r.finish != null ? fmt(r.finish) : `${Math.floor(r.dist)} מ'`}`).join("   ");
+  const sub = done.length === 2 ? `הפרש: ${fmt(done[1].finish - done[0].finish)} שנ'` : "";
+  showOver(title, big, sub, table);
+}
+
+// ---------- Drawing ----------
+
+function trackBox() {
+  const { W, H } = view;
+  const n = Math.max(1, g.runners.length || 1);
+  const laneH = Math.min(H * 0.14, 84);
+  const top = 70, left = W * 0.05, right = W * 0.95;
+  return { top, left, right, laneH, n, start: left + 60, finish: right - 50, bottom: top + laneH * n };
+}
+
+function drawTrack(now) {
+  const tb = trackBox();
+  const { top, left, right, laneH, start, finish, bottom } = tb;
+  ctx.save();
+  ctx.fillStyle = "rgba(9, 12, 20, .72)";
+  ctx.beginPath();
+  ctx.roundRect(left, top - 10, right - left, bottom - top + 20, 16);
+  ctx.fill();
+
+  // Lanes and distance marks
+  ctx.strokeStyle = "rgba(255,255,255,.2)";
+  ctx.lineWidth = 2;
+  for (let i = 1; i < tb.n; i++) {
+    ctx.beginPath();
+    ctx.moveTo(start, top + i * laneH);
+    ctx.lineTo(finish, top + i * laneH);
+    ctx.stroke();
+  }
+  ctx.font = "600 13px system-ui, sans-serif";
+  ctx.fillStyle = "rgba(255,255,255,.55)";
+  ctx.textAlign = "center";
+  for (const m of [0, 25, 50, 75]) {
+    const x = start + ((finish - start) * m) / DIST;
+    ctx.fillRect(x - 1, top, 2, bottom - top);
+    if (m) ctx.fillText(`${m}`, x + 12, top + 10);
+  }
+  // Checkered finish line
+  const sq = 8;
+  for (let y = top, row = 0; y < bottom; y += sq, row++) {
+    for (let c = 0; c < 2; c++) {
+      ctx.fillStyle = (row + c) % 2 ? "#fff" : "#111";
+      ctx.fillRect(finish + c * sq, y, sq, Math.min(sq, bottom - y));
+    }
+  }
+  ctx.restore();
+
+  // Runners
+  const runners = g.runners.length ? g.runners : [{ ...PLAYERS[0], dist: 0, v: 0, finish: null }];
+  runners.forEach((r, i) => {
+    const cy = top + laneH * (i + 0.5);
+    const x = start + (finish - start) * Math.min(1, r.dist / DIST);
+    const bob = r.v > 0.5 && r.finish == null ? Math.sin(r.dist * 3) * laneH * 0.08 : 0;
+    // Lane color strip
+    ctx.fillStyle = r.color;
+    ctx.globalAlpha = 0.25;
+    ctx.fillRect(start, cy - laneH / 2 + 4, x - start, laneH - 8);
+    ctx.globalAlpha = 1;
+    // Runner emoji, flipped to run left-to-right
+    ctx.save();
+    ctx.translate(x, cy + bob);
+    ctx.scale(-1, 1);
+    ctx.font = `${laneH * 0.72}px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("🏃", 0, 0);
+    ctx.restore();
+    // Label: player color, distance / speed / time
+    ctx.font = `700 ${Math.round(laneH * 0.26)}px system-ui, sans-serif`;
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = r.color;
+    ctx.textAlign = "left";
+    ctx.fillText(r.emoji || "", left + 12, cy);
+    const label = r.finish != null ? `🏁 ${fmt(r.finish)}` : `${Math.floor(r.dist)} מ' · ${Math.round(r.v * 3.6)} קמ"ש`;
+    const lx = Math.min(x + laneH * 0.5, finish - 10);
+    ctx.textAlign = x > (start + finish) / 2 ? "right" : "left";
+    ctx.fillStyle = "#fff";
+    ctx.fillText(label, x > (start + finish) / 2 ? x - laneH * 0.5 : lx, cy);
+  });
+  return tb;
+}
+
+// Small knee meter next to each player: how high each knee is lifted.
+function drawKneeMeter(r) {
+  const b = r.body;
+  if (!b) return;
+  const t = torso(b);
+  if (!t) return;
+  const x = t.cx, y = t.hy + t.len * 2.0;
+  const w = t.len * 0.9;
+  ctx.fillStyle = "rgba(0,0,0,.5)";
+  ctx.fillRect(x - w, y, w * 2, 10);
+  const k = Math.max(-1, Math.min(1, r.diff / (LIFT * 2)));
+  ctx.fillStyle = Math.abs(r.diff) > LIFT ? "#4ade80" : "#facc15";
+  ctx.fillRect(x, y, w * k, 10);
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(x - w * 0.5 - 1, y - 3, 2, 16);
+  ctx.fillRect(x + w * 0.5 - 1, y - 3, 2, 16);
+}
+
+// ---------- Demo controls ----------
+// One player: A / S alternately. Second player: K / L. ?players=1 for one body.
+const keys = new Map();
+const demoCount = Number(new URLSearchParams(location.search).get("players")) || 2;
+if (DEMO) window.addEventListener("keydown", (e) => keys.set(e.key.toLowerCase(), performance.now()));
+function demoBodies() {
+  const now = performance.now();
+  const up = (k) => now - (keys.get(k) ?? -1e9) < 160;
+  const make = (cx, lk, rk) => {
+    const b = fakeBody(cx);
+    const len = b[23].y - b[11].y;
+    const lift = (i) => { b[i] = { x: b[i].x, y: b[i].y - len * 0.5 }; };
+    if (up(lk)) { lift(25); lift(27); }
+    if (up(rk)) { lift(26); lift(28); }
+    return b;
+  };
+  return demoCount === 1
+    ? [make(view.W * 0.5, "a", "s")]
+    : [make(view.W * 0.3, "a", "s"), make(view.W * 0.7, "k", "l")];
+}
+
+// ---------- Game interface ----------
+
+export const raceGame = {
+  id: "race",
+  title: "מרוץ",
+  icon: "🏃",
+  players: "שחקן אחד או שניים",
+  desc: "רצים במקום! ככל שמרימים ברכיים מהר יותר, הרץ על המסלול מהיר יותר. לבד נגד השעון או תחרות של שניים, עם טבלת שיאים.",
+  records: { label: "🏆 שיאי מרוץ", title: "🏆 שיאי מרוץ 100 מ'", render: () => recordsTable() },
+
+  start(now) {
+    Object.assign(g, { state: "calibrate", runners: [], solo: undefined });
+    demo.bodies = demoBodies;
+    gate.reset();
+    updateHud();
+  },
+
+  update(now) {
+    const list = visible(now);
+    const stamp = poseStamp();
+    if (stamp !== g.lastStamp && list.length) {
+      g.lastStamp = stamp;
+      if (g.state !== "calibrate") for (const [r, p] of assign(list)) step(r, p, stamp);
+    }
+
+    if (g.state === "calibrate") {
+      if (gate.update(now, list.length > 0)) startRace(now);
+      return;
+    }
+    if (g.state === "over") return;
+
+    const dt = Math.min(0.1, (now - g.lastFrame) / 1000);
+    g.lastFrame = now;
+    for (const r of g.runners) {
+      r.steps = r.steps.filter((t) => now - t < CADENCE_MS);
+      const target = r.finish == null ? (r.steps.length / (CADENCE_MS / 1000)) * STRIDE : 0;
+      r.v += (target - r.v) * Math.min(1, dt * 4);
+      if (r.finish != null || g.state !== "race") continue;
+      r.dist += r.v * dt;
+      if (r.dist >= DIST) {
+        r.dist = DIST;
+        r.finish = now - g.t0;
+        sfx.good();
+      }
+    }
+
+    if (g.state === "race") {
+      const all = g.runners.every((r) => r.finish != null);
+      if (all || now - g.t0 > MAX_MS) {
+        g.state = "done";
+        g.doneAt = now;
+        if (all) sfx.win();
+        banner(all ? "🏁 סיום!" : "⏱ הזמן נגמר", all ? "good" : "bad");
+      }
+    } else if (g.state === "done" && now - g.doneAt > DONE_MS) {
+      finishRace();
+    }
+  },
+
+  draw(now) {
+    const { W } = view;
+    if (g.state === "calibrate") {
+      const list = visible(now);
+      list.forEach((p, i) => drawSkeleton(p.b, PLAYERS[list.length > 1 ? i : 0].color, 5));
+      const n = list.length;
+      bigText(n === 2 ? "2 רצים: תחרות! 🔵 נגד 🟠" : n === 1 ? "רץ אחד: נגד השעון ⏱" : "", W / 2, 110, 0.06);
+      gate.draw(now);
+      return;
+    }
+
+    for (const r of g.runners) {
+      if (r.body && r.body.length) {
+        drawSkeleton(r.body, r.color, 6);
+        drawKneeMeter(r);
+      }
+    }
+    const tb = drawTrack(now);
+    const ms = g.state === "race" ? now - g.t0 : Math.max(0, ...g.runners.map((r) => r.finish ?? now - g.t0));
+    bigText(fmt(Math.min(ms, MAX_MS)), W / 2, tb.bottom + 50, 0.09, "#facc15");
+  },
+};
+
+if (DEMO) window.__race = g; // test hook

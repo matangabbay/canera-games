@@ -7,13 +7,16 @@ import { xGame } from "./games/xgame.js";
 import { duelGame } from "./games/duel.js";
 import { dodgeGame } from "./games/dodge.js";
 import { swordGame } from "./games/sword.js";
+import { raceGame } from "./games/race.js";
 
-const GAMES = [xGame, dodgeGame, swordGame, duelGame];
+const GAMES = [xGame, dodgeGame, swordGame, raceGame, duelGame];
 
 // Shown at the bottom of the menu, to see which version is running.
-const VERSION = "2026-12-13 · 7";
+const VERSION = "2026-12-13 · 8";
 
 const ui = {
+  records: $("records"), recordsTitle: $("records-title"), recordsBody: $("records-body"),
+  menuExtra: $("menu-extra"),
   menu: $("menu"), list: $("game-list"), error: $("error"), hud: $("hud"), over: $("over"),
   again: $("btn-again"), toMenu: $("btn-menu"), flip: $("btn-flip"), exit: $("btn-exit"),
 };
@@ -58,6 +61,24 @@ function renderMenu() {
     }),
   );
 }
+
+// Games can add a button under the game list (e.g. a records table).
+function renderMenuExtras() {
+  ui.menuExtra.replaceChildren(
+    ...GAMES.filter((g) => g.records).map((game) => {
+      const b = document.createElement("button");
+      b.className = "small";
+      b.textContent = game.records.label;
+      b.addEventListener("click", () => {
+        ui.recordsTitle.textContent = game.records.title;
+        ui.recordsBody.replaceChildren(game.records.render());
+        ui.records.hidden = false;
+      });
+      return b;
+    }),
+  );
+}
+$("btn-records-close").addEventListener("click", () => { ui.records.hidden = true; });
 
 function setFacing(f) {
   camera.facing = f;
@@ -187,4 +208,5 @@ window.addEventListener("load", () => setTimeout(checkForUpdate, 1000));
 $("version").textContent = `גרסה ${VERSION}`;
 
 renderMenu();
+renderMenuExtras();
 showMenu();

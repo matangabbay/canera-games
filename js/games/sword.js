@@ -1,5 +1,7 @@
-// "חרב הפירות": a glowing sword comes out of each hand, continuing the line of
-// the forearm. Fruit is tossed up toward the player; slash through it to cut
+// "חרב הפירות": a glowing sword comes out of the player's sword hand,
+// continuing the line of the forearm. The sword hand is the one that swings:
+// it starts in the raised hand and moves to the other hand if that one clearly
+// becomes the active one. Fruit is tossed up toward the player; slash through it to cut
 // it. A fruit that falls uncut costs a life. Cutting a bomb ends the game.
 //
 // A cut needs the blade to actually swing: it is tested against the area the
@@ -17,6 +19,9 @@ const START_LIVES = 3;
 const BLADE = 1.3;         // blade length, in torso lengths (shoulders-to-hips)
 const MIN_SPEED = 2.5;     // blade tip speed to cut, torso lengths per second
 const TRAIL_MS = 180;
+const SWITCH_RATIO = 1.8;  // other hand must move this many times more...
+const SWITCH_MIN = 1.5;    // ...and at least this fast (torso lengths / s)...
+const SWITCH_MS = 250;     // ...for this long, to take the sword
 
 const FRUITS = [
   { e: "🍉", c: "#ef4444" }, { e: "🍎", c: "#dc2626" }, { e: "🍊", c: "#fb923c" },
@@ -28,6 +33,7 @@ const FRUITS = [
 const g = {
   state: "calibrate", score: 0, lives: START_LIVES, items: [], pieces: [], drops: [],
   blades: [null, null], trails: [[], []], lastStamp: -1, nextWave: 0, waves: 0,
+  hand: null, act: [0, 0], switchSince: null,
   flash: 0, boom: null, endAt: 0, msgUntil: 0,
   best: Number(localStorage.getItem("best-sword")) || 0,
 };
@@ -68,6 +74,39 @@ function distToSeg(p, a, b) {
   const l2 = vx * vx + vy * vy || 1;
   const k = Math.max(0, Math.min(1, ((p.x - a.x) * vx + (p.y - a.y) * vy) / l2));
   return Math.hypot(p.x - a.x - k * vx, p.y - a.y - k * vy);
+}
+
+// How much each hand is moving: smoothed wrist speed, in torso lengths / s.
+function trackActivity(cur, t) {
+  cur.forEach((bl, k) => {
+    const prev = g.blades[k];
+    if (!bl || !prev || t - prev.t > 200) return;
+    const dt = (t - prev.t) / 1000 || 0.016;
+    const v = Math.hypot(bl.a.x - prev.a.x, bl.a.y - prev.a.y) / bl.len / dt;
+    g.act[k] += (v - g.act[k]) * 0.15;
+  });
+}
+
+function pickHand(cur, t) {
+  if (g.hand == null) {
+    // First: the raised hand (the higher wrist).
+    const [a, b] = cur;
+    if (a || b) g.hand = !b || (a && a.a.y < b.a.y) ? 0 : 1;
+    return;
+  }
+  const k = g.hand, o = 1 - k;
+  const lost = !cur[k] && cur[o];
+  const busier = g.act[o] > SWITCH_RATIO * g.act[k] && g.act[o] > SWITCH_MIN;
+  if (lost || busier) {
+    g.switchSince ??= t;
+    if (t - g.switchSince >= SWITCH_MS) {
+      g.hand = o;
+      g.switchSince = null;
+      g.trails[o] = [];
+    }
+  } else {
+    g.switchSince = null;
+  }
 }
 
 // ---------- Flying things ----------
@@ -267,12 +306,13 @@ export const swordGame = {
   title: "חרב הפירות",
   icon: "🗡️",
   players: "שחקן אחד",
-  desc: "חרב יוצאת מכל יד. פירות נזרקים אליכם: הניפו את החרב וחתכו אותם. פרי שנופל שלם מוריד חיים, ופצצה אסור לחתוך!",
+  desc: "חרב זוהרת ביד שמניפים. פירות נזרקים אליכם: הניפו את החרב וחתכו אותם. פרי שנופל שלם מוריד חיים, ופצצה אסור לחתוך!",
 
   start(now) {
     Object.assign(g, {
       state: "calibrate", score: 0, lives: START_LIVES, items: [], pieces: [], drops: [],
       blades: [null, null], trails: [[], []], waves: 0, flash: 0, boom: null, msgUntil: 0,
+      hand: null, act: [0, 0], switchSince: null,
     });
     demo.bodies = demoBodies;
     gate.reset();
@@ -285,11 +325,14 @@ export const swordGame = {
     if (p && stamp !== g.lastStamp) {
       g.lastStamp = stamp;
       const cur = makeBlades(p, stamp);
-      if (g.state === "play") cur.forEach((bl, k) => slash(k, bl, stamp));
-      cur.forEach((bl, k) => {
-        if (bl) g.trails[k].push({ x: bl.b.x, y: bl.b.y, t: stamp });
-        g.blades[k] = bl || g.blades[k];
-      });
+      trackActivity(cur, stamp);
+      pickHand(cur, stamp);
+      const k = g.hand;
+      if (k != null) {
+        if (g.state === "play") slash(k, cur[k], stamp);
+        if (cur[k]) g.trails[k].push({ x: cur[k].b.x, y: cur[k].b.y, t: stamp });
+      }
+      cur.forEach((bl, i) => { g.blades[i] = bl || g.blades[i]; });
     }
 
     if (g.state === "calibrate") {
@@ -371,7 +414,7 @@ export const swordGame = {
       emoji(it.e, pos.x, pos.y, it.r, pos.rot);
     }
 
-    if (g.state !== "calibrate") { drawBlade(0, now); drawBlade(1, now); }
+    if (g.state !== "calibrate" && g.hand != null) drawBlade(g.hand, now);
 
     if (g.boom) {
       const s = (now - g.boom.t0) / 1000;
@@ -385,8 +428,7 @@ export const swordGame = {
     }
 
     if (g.state === "calibrate") {
-      drawBlade(0, now);
-      drawBlade(1, now);
+      if (g.hand != null) drawBlade(g.hand, now);
       gate.draw(now);
     }
   },
