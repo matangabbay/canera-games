@@ -3,23 +3,20 @@
 
 import {
   DEMO, view, ctx, bodies, demo, fakeBody, dot, bigText, timeBar, sfx, banner, hud, showOver, shuffle,
-  loadGesture, thumbsUp,
 } from "../core.js";
+import { createGate } from "./gate.js";
+
+const gate = createGate();
 
 // Points checked: nose, shoulders, elbows, wrists, hips, knees, ankles.
 const CHECK = [0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
-const CALIBRATE_MS = 1500;       // fallback only: if hand detection failed to load
-const THUMB_CHECK_MS = 120;      // how often to look for a thumbs-up
-const THUMB_HITS = 2;            // thumbs-up must be seen this many checks in a row
-const COUNTDOWN_MS = 3000;       // 3-2-1 after the thumbs-up
 const RESULT_MS = 1400;
 const START_LIVES = 3;
 
 const g = {
   state: "calibrate", score: 0, lives: START_LIVES, round: 0,
   cols: 6, rows: 4, xs: new Set(), duck: false,
-  roundStart: 0, roundDur: 5000, lastTick: 0, since: null, resultUntil: 0,
-  gesture: "loading", thumbAt: 0, thumbHits: 0, countFrom: 0,
+  roundStart: 0, roundDur: 5000, lastTick: 0, resultUntil: 0,
   best: Number(localStorage.getItem("best")) || 0,
 };
 
@@ -77,14 +74,6 @@ function scatterPattern(pts) {
     xs.add(t);
   }
   return xs;
-}
-
-function startCountdown(now) {
-  g.state = "countdown";
-  g.countFrom = now;
-  g.lastTick = Math.ceil(COUNTDOWN_MS / 1000);
-  banner("👍 מתחילים! הורידו את היד", "good");
-  sfx.good();
 }
 
 function startRound(now) {
@@ -158,51 +147,17 @@ export const xGame = {
   desc: "ריבועים עם איקס מופיעים על המסך. הוציאו את כל הגוף מהם לפני שהזמן נגמר. לפעמים צריך להתכופף!",
 
   start(now) {
-    Object.assign(g, { state: "calibrate", score: 0, lives: START_LIVES, round: 0, xs: new Set(), since: null, thumbHits: 0 });
+    Object.assign(g, { state: "calibrate", score: 0, lives: START_LIVES, round: 0, xs: new Set() });
     demo.bodies = demoBodies;
-    demo.thumbsUp = () => keys.has("u");
-    if (g.gesture !== "ready") {
-      g.gesture = "loading";
-      loadGesture().then(
-        () => { g.gesture = "ready"; },
-        (e) => { console.warn("Thumbs-up detection unavailable", e); g.gesture = "failed"; },
-      );
-    }
+    gate.reset();
     updateHud();
   },
 
   update(now) {
     switch (g.state) {
-      case "calibrate": {
-        if (!points(now).length) {
-          g.since = null;
-          g.thumbHits = 0;
-          banner("עמוד כך שכל הגוף ייראה במסך");
-          break;
-        }
-        if (g.gesture === "loading") { banner("טוען זיהוי יד…"); break; }
-        if (g.gesture === "failed") {
-          // Without hand detection: start after the body is seen for a moment.
-          g.since ??= now;
-          banner("רואים אותך! מתחילים…");
-          if (now - g.since >= CALIBRATE_MS) startCountdown(now);
-          break;
-        }
-        banner("👍 עשו לייק (אגודל למעלה) כדי להתחיל");
-        if (now - g.thumbAt >= THUMB_CHECK_MS) {
-          g.thumbAt = now;
-          g.thumbHits = thumbsUp(now) ? g.thumbHits + 1 : 0;
-          if (g.thumbHits >= THUMB_HITS) startCountdown(now);
-        }
+      case "calibrate":
+        if (gate.update(now, points(now).length > 0)) startRound(now);
         break;
-      }
-      case "countdown": {
-        const left = COUNTDOWN_MS - (now - g.countFrom);
-        const sec = Math.ceil(left / 1000);
-        if (sec < g.lastTick && sec > 0) { g.lastTick = sec; sfx.tick(); }
-        if (left <= 0) startRound(now);
-        break;
-      }
       case "play": {
         const left = g.roundDur - (now - g.roundStart);
         const sec = Math.ceil(left / 1000);
@@ -257,10 +212,7 @@ export const xGame = {
       dot(p, bad ? 11 : 8, bad ? "#ef4444" : "#ffffff");
     }
 
-    if (g.state === "countdown") {
-      const left = Math.max(0, COUNTDOWN_MS - (now - g.countFrom));
-      bigText(String(Math.ceil(left / 1000) || 1), view.W / 2, view.H * 0.4, 0.35, "#facc15");
-    }
+    if (g.state === "calibrate") gate.draw(now);
 
     if (g.state === "play") {
       const left = Math.max(0, g.roundDur - (now - g.roundStart));

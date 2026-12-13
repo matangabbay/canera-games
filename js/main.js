@@ -5,11 +5,12 @@ import {
 } from "./core.js";
 import { xGame } from "./games/xgame.js";
 import { duelGame } from "./games/duel.js";
+import { dodgeGame } from "./games/dodge.js";
 
-const GAMES = [xGame, duelGame];
+const GAMES = [xGame, dodgeGame, duelGame];
 
 // Shown at the bottom of the menu, to see which version is running.
-const VERSION = "2026-12-13 · 5";
+const VERSION = "2026-12-13 · 6";
 
 const ui = {
   menu: $("menu"), list: $("game-list"), error: $("error"), hud: $("hud"), over: $("over"),
@@ -123,6 +124,16 @@ ui.flip.addEventListener("click", async () => {
   setFacing(camera.facing === "user" ? "environment" : "user");
   try { await startCamera(); } catch (err) { banner(errorText(err), "bad"); }
 });
+
+// ---------- Keep the page from shifting (iPhone) ----------
+// On iOS, if the page scrolls or zooms even a little (e.g. after rotating),
+// taps land on the wrong button. The page never needs to scroll, so snap it
+// back whenever it moves.
+const unshift = () => { if (window.scrollX || window.scrollY) window.scrollTo(0, 0); };
+window.addEventListener("scroll", unshift, { passive: true });
+window.addEventListener("resize", () => setTimeout(unshift, 50));
+window.addEventListener("orientationchange", () => setTimeout(unshift, 300));
+document.addEventListener("gesturestart", (e) => e.preventDefault()); // no pinch zoom (iOS)
 
 // ---------- Always up to date ----------
 // The home-screen app keeps old files and often resumes without reloading.
