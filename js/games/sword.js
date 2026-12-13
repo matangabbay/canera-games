@@ -1,0 +1,395 @@
+// "חרב הפירות": a glowing sword comes out of each hand, continuing the line of
+// the forearm. Fruit is tossed up toward the player; slash through it to cut
+// it. A fruit that falls uncut costs a life. Cutting a bomb ends the game.
+//
+// A cut needs the blade to actually swing: it is tested against the area the
+// blade swept between two camera frames, and the blade tip must move fast
+// enough. Holding the sword still in the path of a fruit (or bomb) does nothing.
+
+import {
+  DEMO, view, ctx, bodies, poseStamp, torso, demo, fakeBody, bigText, sfx, banner, hud, showOver,
+} from "../core.js";
+import { createGate } from "./gate.js";
+
+const gate = createGate();
+
+const START_LIVES = 3;
+const BLADE = 1.3;         // blade length, in torso lengths (shoulders-to-hips)
+const MIN_SPEED = 2.5;     // blade tip speed to cut, torso lengths per second
+const TRAIL_MS = 180;
+
+const FRUITS = [
+  { e: "🍉", c: "#ef4444" }, { e: "🍎", c: "#dc2626" }, { e: "🍊", c: "#fb923c" },
+  { e: "🍍", c: "#facc15" }, { e: "🍋", c: "#fde047" }, { e: "🥝", c: "#84cc16" },
+  { e: "🍑", c: "#fdba74" }, { e: "🍐", c: "#a3e635" }, { e: "🥥", c: "#f5f5f4" },
+  { e: "🍓", c: "#e11d48" },
+];
+
+const g = {
+  state: "calibrate", score: 0, lives: START_LIVES, items: [], pieces: [], drops: [],
+  blades: [null, null], trails: [[], []], lastStamp: -1, nextWave: 0, waves: 0,
+  flash: 0, boom: null, endAt: 0, msgUntil: 0,
+  best: Number(localStorage.getItem("best-sword")) || 0,
+};
+
+// ---------- Player & blades ----------
+
+function me(now) {
+  let best = null;
+  for (const b of bodies(now)) {
+    const t = torso(b);
+    if (t && (!best || t.len > best.t.len)) best = { b, t };
+  }
+  return best;
+}
+
+// One blade per hand: from the wrist, in the elbow -> wrist direction.
+function makeBlades(p, t) {
+  return [[15, 13], [16, 14]].map(([wi, ei], k) => {
+    const w = p.b[wi], e = p.b[ei];
+    if (!w || !e) return null;
+    let dx = w.x - e.x, dy = w.y - e.y;
+    const n = Math.hypot(dx, dy) || 1;
+    dx /= n; dy /= n;
+    const prev = g.blades[k];
+    if (prev && t - prev.t < 200) {
+      // Smooth the direction a little: tracking jitter is amplified by a long blade.
+      dx = prev.dx * 0.4 + dx * 0.6; dy = prev.dy * 0.4 + dy * 0.6;
+      const m = Math.hypot(dx, dy) || 1;
+      dx /= m; dy /= m;
+    }
+    const L = BLADE * p.t.len;
+    return { t, len: p.t.len, dx, dy, a: { x: w.x, y: w.y }, b: { x: w.x + dx * L, y: w.y + dy * L } };
+  });
+}
+
+function distToSeg(p, a, b) {
+  const vx = b.x - a.x, vy = b.y - a.y;
+  const l2 = vx * vx + vy * vy || 1;
+  const k = Math.max(0, Math.min(1, ((p.x - a.x) * vx + (p.y - a.y) * vy) / l2));
+  return Math.hypot(p.x - a.x - k * vx, p.y - a.y - k * vy);
+}
+
+// ---------- Flying things ----------
+
+const GRAVITY = () => view.H * (1.0 + Math.min(0.6, g.score * 0.02)); // px / s²
+
+function posOf(it, t) {
+  const s = (t - it.t0) / 1000;
+  return { x: it.x0 + it.vx * s, y: it.y0 + it.vy * s + 0.5 * it.gr * s * s, rot: it.rot0 + it.spin * s };
+}
+
+function launch(now, p, bomb, delay) {
+  const { W, H } = view;
+  const r = Math.min(W, H) * 0.075;
+  const cx = p ? p.t.cx : W / 2;
+  const len = p ? p.t.len : H * 0.2;
+  const reach = Math.max(W * 0.22, 2.2 * len);
+  // Peak point: within reach of the player's arms (and blade).
+  const px = Math.min(W - r, Math.max(r, cx + (Math.random() * 2 - 1) * reach * 0.85));
+  const top = p ? p.t.sy - 1.3 * len : H * 0.15;
+  const bottom = p ? p.t.hy - 0.2 * len : H * 0.5;
+  const py = Math.min(H * 0.7, Math.max(H * 0.08, top + Math.random() * (bottom - top)));
+  const x0 = Math.min(W * 0.95, Math.max(W * 0.05, px + (Math.random() * 2 - 1) * W * 0.15));
+  const y0 = H + r;
+  const gr = GRAVITY();
+  const vy = -Math.sqrt(2 * gr * (y0 - py));
+  const vx = (px - x0) / (-vy / gr);
+  const f = FRUITS[Math.floor(Math.random() * FRUITS.length)];
+  g.items.push({
+    bomb, e: bomb ? "💣" : f.e, color: f.c, r, x0, y0, vx, vy, gr,
+    t0: now + delay, rot0: Math.random() * 6, spin: (Math.random() * 2 - 1) * 4, cut: false,
+  });
+}
+
+function wave(now, p) {
+  g.waves++;
+  const count = 1 + (g.score >= 4 ? 1 : 0) + (g.score >= 12 && Math.random() < 0.5 ? 1 : 0) + (g.score >= 25 ? 1 : 0);
+  const bombChance = g.waves <= 3 ? 0 : Math.min(0.3, 0.12 + g.score * 0.008);
+  let fruits = 0;
+  for (let i = 0; i < count; i++) {
+    const bomb = Math.random() < bombChance && (fruits > 0 || i < count - 1);
+    if (!bomb) fruits++;
+    launch(now, p, bomb, i * 260);
+  }
+  if (!fruits) launch(now, p, false, count * 260);
+  g.nextWave = now + Math.max(1100, 2300 - g.score * 40) + count * 260;
+}
+
+// ---------- Cutting ----------
+
+function slash(k, cur, t) {
+  const prev = g.blades[k];
+  if (!prev || !cur || t - prev.t > 200) return;
+  const dt = (t - prev.t) / 1000 || 0.016;
+  const speed = Math.hypot(cur.b.x - prev.b.x, cur.b.y - prev.b.y) / cur.len / dt;
+  if (speed < MIN_SPEED) return;
+
+  let combo = 0;
+  for (const it of g.items) {
+    if (it.cut || t < it.t0) continue;
+    const pos = posOf(it, t);
+    let hit = false;
+    for (let s = 0; s <= 4 && !hit; s++) {
+      const f = s / 4;
+      const a = { x: prev.a.x + (cur.a.x - prev.a.x) * f, y: prev.a.y + (cur.a.y - prev.a.y) * f };
+      const b = { x: prev.b.x + (cur.b.x - prev.b.x) * f, y: prev.b.y + (cur.b.y - prev.b.y) * f };
+      hit = distToSeg(pos, a, b) < it.r;
+    }
+    if (!hit) continue;
+    it.cut = true;
+    if (it.bomb) { explode(it, pos, t); return; }
+    combo++;
+    g.score++;
+    cutFruit(it, pos, Math.atan2(cur.b.y - prev.b.y, cur.b.x - prev.b.x), t);
+  }
+  if (combo) {
+    sfx.good();
+    if (combo >= 2) {
+      g.score += combo - 1; // bonus
+      banner(`קומבו ×${combo}! +${combo - 1} 🔥`, "good");
+      g.msgUntil = performance.now() + 900;
+    }
+    updateHud();
+  }
+}
+
+function cutFruit(it, pos, angle, t) {
+  for (const side of [-1, 1]) {
+    g.pieces.push({
+      e: it.e, r: it.r, t0: t, x0: pos.x, y0: pos.y, rot: pos.rot, angle, side,
+      vx: Math.cos(angle + (side * Math.PI) / 2) * view.H * 0.25 + it.vx * 0.3,
+      vy: Math.sin(angle + (side * Math.PI) / 2) * view.H * 0.25 - view.H * 0.15,
+      spin: side * 3, gr: it.gr,
+    });
+  }
+  for (let i = 0; i < 14; i++) {
+    const a = Math.random() * Math.PI * 2, v = view.H * (0.2 + Math.random() * 0.5);
+    g.drops.push({ t0: t, x0: pos.x, y0: pos.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, c: it.color, r: 3 + Math.random() * 5 });
+  }
+}
+
+function explode(it, pos, t) {
+  g.boom = { x: pos.x, y: pos.y, t0: t };
+  g.flash = t;
+  sfx.bang();
+  sfx.bad();
+  banner("בום! 💣 חתכת פצצה", "bad");
+  g.state = "ending";
+  g.endAt = t + 1500;
+}
+
+function updateHud() {
+  hud(`⭐ ${g.score}`, "❤️".repeat(Math.max(0, g.lives)) || "—");
+}
+
+function finish() {
+  g.state = "over";
+  if (g.score > g.best) {
+    g.best = g.score;
+    localStorage.setItem("best-sword", String(g.best));
+  }
+  showOver(g.boom ? "בום! חתכת פצצה 💣" : "המשחק נגמר", `${g.score} פירות`, `השיא שלך: ${g.best}`);
+}
+
+// ---------- Drawing ----------
+
+function emoji(e, x, y, r, rot) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+  ctx.font = `${r * 1.9}px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(e, 0, r * 0.08);
+  ctx.restore();
+}
+
+function drawBlade(k, now) {
+  const bl = g.blades[k];
+  const trail = g.trails[k].filter((p) => now - p.t < TRAIL_MS);
+  g.trails[k] = trail;
+  if (trail.length > 1) {
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    for (let i = 1; i < trail.length; i++) {
+      const a = 1 - (now - trail[i].t) / TRAIL_MS;
+      ctx.strokeStyle = `rgba(186, 230, 253, ${0.55 * a})`;
+      ctx.lineWidth = 14 * a + 2;
+      ctx.beginPath();
+      ctx.moveTo(trail[i - 1].x, trail[i - 1].y);
+      ctx.lineTo(trail[i].x, trail[i].y);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  if (!bl || now - bl.t > 400) return;
+
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.shadowColor = "#7dd3fc";
+  ctx.shadowBlur = 24;
+  ctx.strokeStyle = "rgba(224, 242, 254, .95)";
+  ctx.lineWidth = Math.max(6, bl.len * 0.07);
+  ctx.beginPath();
+  ctx.moveTo(bl.a.x, bl.a.y);
+  ctx.lineTo(bl.b.x, bl.b.y);
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+  // Hilt: a short gold bar across the blade at the hand
+  const hx = -bl.dy * bl.len * 0.18, hy = bl.dx * bl.len * 0.18;
+  ctx.strokeStyle = "#fbbf24";
+  ctx.lineWidth = Math.max(5, bl.len * 0.06);
+  ctx.beginPath();
+  ctx.moveTo(bl.a.x - hx, bl.a.y - hy);
+  ctx.lineTo(bl.a.x + hx, bl.a.y + hy);
+  ctx.stroke();
+  ctx.restore();
+}
+
+// ---------- Demo controls: the mouse is the right hand ----------
+const dm = { x: 0.7, y: 0.4 };
+if (DEMO) window.addEventListener("pointermove", (e) => { dm.x = e.clientX / view.W; dm.y = e.clientY / view.H; });
+function demoBodies() {
+  const b = fakeBody(view.W * 0.5);
+  const sh = b[12];
+  const w = { x: dm.x * view.W, y: dm.y * view.H };
+  b[14] = { x: sh.x + (w.x - sh.x) * 0.5, y: sh.y + (w.y - sh.y) * 0.5 };
+  b[16] = w;
+  return [b];
+}
+
+// ---------- Game interface ----------
+
+export const swordGame = {
+  id: "sword",
+  title: "חרב הפירות",
+  icon: "🗡️",
+  players: "שחקן אחד",
+  desc: "חרב יוצאת מכל יד. פירות נזרקים אליכם: הניפו את החרב וחתכו אותם. פרי שנופל שלם מוריד חיים, ופצצה אסור לחתוך!",
+
+  start(now) {
+    Object.assign(g, {
+      state: "calibrate", score: 0, lives: START_LIVES, items: [], pieces: [], drops: [],
+      blades: [null, null], trails: [[], []], waves: 0, flash: 0, boom: null, msgUntil: 0,
+    });
+    demo.bodies = demoBodies;
+    gate.reset();
+    updateHud();
+  },
+
+  update(now) {
+    const p = me(now);
+    const stamp = poseStamp();
+    if (p && stamp !== g.lastStamp) {
+      g.lastStamp = stamp;
+      const cur = makeBlades(p, stamp);
+      if (g.state === "play") cur.forEach((bl, k) => slash(k, bl, stamp));
+      cur.forEach((bl, k) => {
+        if (bl) g.trails[k].push({ x: bl.b.x, y: bl.b.y, t: stamp });
+        g.blades[k] = bl || g.blades[k];
+      });
+    }
+
+    if (g.state === "calibrate") {
+      if (gate.update(now, !!p)) {
+        g.state = "play";
+        g.nextWave = now + 500;
+        sfx.go();
+      }
+      return;
+    }
+    if (g.state === "over") return;
+    if (g.msgUntil && now > g.msgUntil) { banner(""); g.msgUntil = 0; }
+
+    if (g.state === "play") {
+      if (now >= g.nextWave) wave(now, p);
+      // Fruit that fell back down uncut costs a life.
+      for (const it of g.items) {
+        if (it.cut || it.gone || now < it.t0) continue;
+        const pos = posOf(it, now);
+        const falling = (now - it.t0) / 1000 > -it.vy / it.gr;
+        if (falling && pos.y > view.H + it.r) {
+          it.gone = true;
+          if (!it.bomb) {
+            g.lives--;
+            sfx.bad();
+            banner("פרי נפל! 💔", "bad");
+            g.msgUntil = now + 800;
+            updateHud();
+            if (g.lives <= 0) { g.state = "ending"; g.endAt = now + 900; }
+          }
+        }
+      }
+    }
+    g.items = g.items.filter((it) => !it.cut && !it.gone);
+    g.pieces = g.pieces.filter((pc) => now - pc.t0 < 1500);
+    g.drops = g.drops.filter((d) => now - d.t0 < 700);
+
+    if (g.state === "ending" && now >= g.endAt) finish();
+  },
+
+  draw(now) {
+    const { W, H } = view;
+
+    for (const d of g.drops) {
+      const s = (now - d.t0) / 1000;
+      ctx.globalAlpha = Math.max(0, 1 - s / 0.7);
+      ctx.fillStyle = d.c;
+      ctx.beginPath();
+      ctx.arc(d.x0 + d.vx * s, d.y0 + d.vy * s + 0.5 * H * 1.2 * s * s, d.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    for (const pc of g.pieces) {
+      const s = (now - pc.t0) / 1000;
+      const x = pc.x0 + pc.vx * s, y = pc.y0 + pc.vy * s + 0.5 * pc.gr * s * s;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(pc.angle + pc.spin * s);
+      ctx.beginPath();
+      ctx.rect(-pc.r * 1.2, pc.side < 0 ? -pc.r * 1.2 : 0, pc.r * 2.4, pc.r * 1.2);
+      ctx.clip();
+      ctx.rotate(-pc.angle);
+      emoji(pc.e, 0, 0, pc.r, pc.rot);
+      ctx.restore();
+    }
+
+    for (const it of g.items) {
+      if (now < it.t0) continue;
+      const pos = posOf(it, now);
+      if (it.bomb) {
+        // Pulsing red warning ring
+        ctx.beginPath();
+        ctx.arc(pos.x, pos.y, it.r * (1.15 + 0.1 * Math.sin(now / 70)), 0, Math.PI * 2);
+        ctx.strokeStyle = "rgba(239, 68, 68, .9)";
+        ctx.lineWidth = 5;
+        ctx.stroke();
+      }
+      emoji(it.e, pos.x, pos.y, it.r, pos.rot);
+    }
+
+    if (g.state !== "calibrate") { drawBlade(0, now); drawBlade(1, now); }
+
+    if (g.boom) {
+      const s = (now - g.boom.t0) / 1000;
+      const R = Math.min(W, H) * (0.15 + s * 1.2);
+      const grad = ctx.createRadialGradient(g.boom.x, g.boom.y, 0, g.boom.x, g.boom.y, R);
+      grad.addColorStop(0, `rgba(255,255,255,${Math.max(0, 1 - s)})`);
+      grad.addColorStop(0.4, `rgba(251,146,60,${Math.max(0, 0.9 - s)})`);
+      grad.addColorStop(1, "rgba(239,68,68,0)");
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    if (g.state === "calibrate") {
+      drawBlade(0, now);
+      drawBlade(1, now);
+      gate.draw(now);
+    }
+  },
+};
+
+if (DEMO) { window.__sword = g; window.__swordPos = posOf; } // test hooks

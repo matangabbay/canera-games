@@ -6,11 +6,12 @@ import {
 import { xGame } from "./games/xgame.js";
 import { duelGame } from "./games/duel.js";
 import { dodgeGame } from "./games/dodge.js";
+import { swordGame } from "./games/sword.js";
 
-const GAMES = [xGame, dodgeGame, duelGame];
+const GAMES = [xGame, dodgeGame, swordGame, duelGame];
 
 // Shown at the bottom of the menu, to see which version is running.
-const VERSION = "2026-12-13 · 6";
+const VERSION = "2026-12-13 · 7";
 
 const ui = {
   menu: $("menu"), list: $("game-list"), error: $("error"), hud: $("hud"), over: $("over"),

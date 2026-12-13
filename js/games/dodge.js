@@ -1,4 +1,4 @@
-// "התחמקות": objects fly toward the player in 3D. Each kind needs a different
+// "התחמקות": objects fly at the player in 3D. Each kind needs a different
 // move when it arrives: jump over a low hurdle, duck under a high beam, or step
 // aside from a tall block aimed at where the player is standing.
 //
@@ -13,10 +13,16 @@ import { createGate } from "./gate.js";
 const gate = createGate();
 
 const START_LIVES = 3;
-const FAR_Z = 12;          // where objects appear (depth units)
-const DEPTH = 1.6;         // thickness of each object
-const PERSPECTIVE = 0.35;  // how fast things shrink with distance
-const HORIZON = 0.3;       // vanishing point height (fraction of the screen)
+// 3D: the camera faces the player like a mirror, so "toward the player" means
+// coming from the camera (the TV) into the picture. Depth is the distance from
+// the camera; the player stands at depth PLAYER_D. Objects start close to the
+// camera (big, at the screen edges) and shrink while they fly into the scene,
+// reaching the player's exact size and place at the moment of impact.
+const PLAYER_D = 4;        // player's distance from the camera (depth units)
+const START_D = 1.3;       // where objects appear
+const END_D = 6;           // objects that flew past disappear here
+const THICK = 0.6;         // thickness of each object
+const HORIZON = 0.45;      // vanishing point height (fraction of the screen)
 
 // Body movement needed, in torso lengths (shoulders-to-hips distance).
 const JUMP_RISE = 0.18;    // hips higher than standing by this much
@@ -27,9 +33,9 @@ const HEAD_DROP = 0.5;     // ...or the head lower by this much
 const WINDOW = { jump: [-300, 160], duck: [-160, 160], side: [-140, 140] };
 
 const KINDS = {
-  jump: { rgb: [251, 146, 60], label: "⬆ קפצו!" },
-  duck: { rgb: [168, 85, 247], label: "⬇ התכופפו!" },
-  side: { rgb: [239, 68, 68], label: "⬅ זוזו ➡" },
+  jump: { rgb: [251, 146, 60], label: "⬆ קפצו!" },  // low hurdle
+  duck: { rgb: [168, 85, 247], label: "⬇ התכופפו!" }, // beam at head height
+  side: { rgb: [239, 68, 68], label: "⬅ זוזו ➡" },   // big ball aimed at the player
 };
 
 const g = {
@@ -100,15 +106,18 @@ function spawn(now, p) {
     const cx = Math.min(W - w / 2, Math.max(w / 2, p.t.cx));
     rect = { x0: cx - w / 2, x1: cx + w / 2, y0: Math.max(0, head - 0.8 * len), y1: floor };
   }
+  const ballY = (st.sh + st.hip) / 2 + 0.3 * len; // the ball flies at chest-belly height
 
   const travel = Math.max(1300, 2600 - g.score * 50);
   const impact = Math.max(now + travel, g.lastImpact + 900);
   g.lastImpact = impact;
-  g.items.push({ kind, rect, spawnT: impact - travel, impactT: impact, done: false, ok: null, floor });
+  g.items.push({ kind, rect, ballY, spawnT: impact - travel, impactT: impact, done: false, ok: null, floor });
   g.nextSpawn = now + Math.max(1000, 2400 - g.score * 50);
 }
 
-const zOf = (it, now) => (FAR_Z * (it.impactT - now)) / (it.impactT - it.spawnT);
+// Distance from the camera, moving linearly in time from START_D to PLAYER_D.
+const depthOf = (it, now) =>
+  START_D + ((PLAYER_D - START_D) * (now - it.spawnT)) / (it.impactT - it.spawnT);
 
 function judge(it) {
   const [w0, w1] = WINDOW[it.kind];
@@ -157,9 +166,10 @@ function finish() {
 
 function vp() { return { x: view.W / 2, y: view.H * HORIZON }; }
 
-function project(x, y, z) {
+// Screen position of a point that is at (x, y) at the player's depth, moved to depth d.
+function project(x, y, d) {
   const v = vp();
-  const s = 1 / (1 + PERSPECTIVE * Math.max(z, -1.2));
+  const s = PLAYER_D / d;
   return { x: v.x + (x - v.x) * s, y: v.y + (y - v.y) * s, s };
 }
 
@@ -172,53 +182,57 @@ function poly(pts, fill) {
   ctx.fill();
 }
 
-function drawFloor(now) {
+const floorY = () => (g.stand ? Math.min(view.H, g.stand.hip + 1.7 * g.stand.len) : view.H * 0.95);
+
+// A still floor grid in perspective, for a sense of depth.
+function drawFloor() {
   const { W, H } = view;
   const v = vp();
-  const floorY = g.stand ? Math.min(H, g.stand.hip + 1.7 * g.stand.len) : H * 0.95;
+  const fy = floorY();
   ctx.save();
-  ctx.strokeStyle = "rgba(255,255,255,.18)";
+  ctx.strokeStyle = "rgba(255,255,255,.16)";
   ctx.lineWidth = 2;
   ctx.beginPath();
-  for (let i = -6; i <= 6; i++) {
-    const x = v.x + (i * W) / 6;
-    const t = (H - v.y) / (floorY - v.y);
-    ctx.moveTo(v.x, v.y);
-    ctx.lineTo(v.x + (x - v.x) * t, H);
+  for (let i = -8; i <= 8; i++) {
+    const far = project(v.x + (i * W) / 8, fy, END_D * 2);
+    const near = project(v.x + (i * W) / 8, fy, START_D * 0.6);
+    ctx.moveTo(far.x, far.y);
+    ctx.lineTo(near.x, near.y);
   }
-  // Cross lines rushing toward the player.
-  const speed = 0.004;
-  const phase = (now * speed) % 1.5;
-  for (let k = 0; k < 10; k++) {
-    const z = k * 1.5 - phase;
-    if (z < 0) continue;
-    const y = project(0, floorY, z).y;
-    ctx.moveTo(0, y);
-    ctx.lineTo(W, y);
+  for (let d = START_D; d <= END_D * 2; d *= 1.25) {
+    const y = project(0, fy, d).y;
+    if (y < H) { ctx.moveTo(0, y); ctx.lineTo(W, y); }
   }
+  ctx.stroke();
+  // The player's line on the floor
+  ctx.strokeStyle = "rgba(255,255,255,.4)";
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(0, fy);
+  ctx.lineTo(W, fy);
   ctx.stroke();
   ctx.restore();
 }
 
-function drawItem(it, now) {
-  const z = zOf(it, now);
-  const { rect: r } = it;
-  const [R, G, B] = KINDS[it.kind].rgb;
-  const alpha = z < 0 ? Math.max(0, 1 + z / 1.2) : Math.min(1, (FAR_Z - z) / 2 + 0.3);
-  if (alpha <= 0) return;
-  const c = (k, a = 1) => `rgba(${Math.round(R * k)},${Math.round(G * k)},${Math.round(B * k)},${a * alpha})`;
+function itemAlpha(it, now) {
+  const d = depthOf(it, now);
+  if (d <= PLAYER_D) return 0.35 + 0.6 * ((d - START_D) / (PLAYER_D - START_D));
+  return Math.max(0, 0.95 * (1 - (d - PLAYER_D) / (END_D - PLAYER_D)));
+}
 
-  const corners = (zz) => [
-    project(r.x0, r.y0, zz), project(r.x1, r.y0, zz), project(r.x1, r.y1, zz), project(r.x0, r.y1, zz),
+function drawBox(it, d, alpha, c) {
+  const r = it.rect;
+  const corners = (dd) => [
+    project(r.x0, r.y0, dd), project(r.x1, r.y0, dd), project(r.x1, r.y1, dd), project(r.x0, r.y1, dd),
   ];
-  const f = corners(z), b = corners(z + DEPTH);
-
+  // Front face is the one nearer the camera (smaller depth = bigger).
+  const f = corners(d - THICK / 2), b = corners(d + THICK / 2);
   poly(b, c(0.35));
   poly([f[0], f[1], b[1], b[0]], c(1.1));  // top
   poly([f[3], f[2], b[2], b[3]], c(0.45)); // bottom
   poly([f[0], f[3], b[3], b[0]], c(0.7));  // left
   poly([f[1], f[2], b[2], b[1]], c(0.7));  // right
-  poly(f, c(0.95, it.done && !it.ok ? 0.9 : 0.8));
+  poly(f, c(0.95, 0.85));
 
   ctx.strokeStyle = `rgba(255,255,255,${0.7 * alpha})`;
   ctx.lineWidth = 2;
@@ -227,30 +241,58 @@ function drawItem(it, now) {
   ctx.closePath();
   ctx.stroke();
 
-  // Hazard stripes on the hurdle and the beam
-  if (it.kind !== "side") {
-    ctx.save();
-    ctx.beginPath();
-    f.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
-    ctx.clip();
-    ctx.strokeStyle = `rgba(0,0,0,${0.25 * alpha})`;
-    ctx.lineWidth = 18 * f[0].s;
-    const step = 60 * f[0].s;
-    ctx.beginPath();
-    for (let x = f[0].x - (f[3].y - f[0].y); x < f[1].x; x += step) {
-      ctx.moveTo(x, f[3].y);
-      ctx.lineTo(x + (f[3].y - f[0].y), f[0].y);
-    }
-    ctx.stroke();
-    ctx.restore();
+  // Hazard stripes
+  ctx.save();
+  ctx.clip();
+  ctx.strokeStyle = `rgba(0,0,0,${0.25 * alpha})`;
+  ctx.lineWidth = 18 * f[0].s;
+  const step = 60 * f[0].s, h = f[3].y - f[0].y;
+  ctx.beginPath();
+  for (let x = f[0].x - h; x < f[1].x; x += step) {
+    ctx.moveTo(x, f[3].y);
+    ctx.lineTo(x + h, f[0].y);
   }
+  ctx.stroke();
+  ctx.restore();
+}
 
-  if (z > 0 && !it.done) {
-    const cx = (f[0].x + f[1].x) / 2, cy = (f[0].y + f[2].y) / 2;
-    bigText(KINDS[it.kind].label, cx, cy, Math.max(0.035, 0.1 * f[0].s));
+function drawBall(it, d, alpha) {
+  const r = it.rect;
+  const [R, G, B] = KINDS.side.rgb;
+  const c = project((r.x0 + r.x1) / 2, it.ballY, d);
+  const rad = ((r.x1 - r.x0) / 2) * c.s;
+  const grad = ctx.createRadialGradient(c.x - rad * 0.35, c.y - rad * 0.35, rad * 0.1, c.x, c.y, rad);
+  grad.addColorStop(0, `rgba(255,220,220,${alpha})`);
+  grad.addColorStop(0.35, `rgba(${R},${G},${B},${alpha})`);
+  grad.addColorStop(1, `rgba(${R * 0.35},${G * 0.35},${B * 0.35},${alpha})`);
+  ctx.beginPath();
+  ctx.arc(c.x, c.y, rad, 0, Math.PI * 2);
+  ctx.fillStyle = grad;
+  ctx.fill();
+}
+
+function drawItem(it, now) {
+  const d = depthOf(it, now);
+  const alpha = itemAlpha(it, now);
+  if (alpha <= 0) return;
+  const [R, G, B] = KINDS[it.kind].rgb;
+  const c = (k, a = 1) =>
+    `rgba(${Math.min(255, Math.round(R * k))},${Math.min(255, Math.round(G * k))},${Math.min(255, Math.round(B * k))},${a * alpha})`;
+
+  if (it.kind === "side") drawBall(it, d, alpha);
+  else drawBox(it, d, alpha, c);
+
+  // Warning label, kept on screen while the object is still coming.
+  if (!it.done) {
+    const r = it.rect;
+    const cy = it.kind === "side" ? it.ballY : (r.y0 + r.y1) / 2;
+    const p = project((r.x0 + r.x1) / 2, cy, d);
+    const x = Math.min(view.W * 0.85, Math.max(view.W * 0.15, p.x));
+    const y = Math.min(view.H * 0.85, Math.max(view.H * 0.18, p.y));
+    bigText(KINDS[it.kind].label, x, y, 0.075 + 0.01 * Math.sin(now / 80));
   }
-  if (it.done && it.ok && z > -1) {
-    bigText("+1", view.W / 2, view.H * 0.45 - (1 + z) * 60, 0.09, "#4ade80");
+  if (it.done && it.ok && d < PLAYER_D + 1) {
+    bigText("+1", view.W / 2, view.H * 0.35 - (d - PLAYER_D) * 80, 0.09, "#4ade80");
   }
 }
 
@@ -280,7 +322,7 @@ export const dodgeGame = {
   title: "התחמקות",
   icon: "☄️",
   players: "שחקן אחד",
-  desc: "חפצים עפים אליכם מהמרחק. קפצו מעל מחסום נמוך, התכופפו מתחת לקורה, וזוזו הצידה מבלוק שמכוון אליכם.",
+  desc: "חפצים עפים אליכם מהמסך. קפצו מעל מחסום נמוך, התכופפו מתחת לקורה, וזוזו הצידה מכדור שמכוון אליכם.",
 
   start(now) {
     Object.assign(g, {
@@ -317,7 +359,7 @@ export const dodgeGame = {
     for (const it of g.items) {
       if (!it.done && now > it.impactT + WINDOW[it.kind][1]) resolve(it, now);
     }
-    g.items = g.items.filter((it) => zOf(it, now) > -1.3);
+    g.items = g.items.filter((it) => depthOf(it, now) < END_D);
 
     if (g.state === "ending" && now >= g.endAt) finish();
   },
@@ -331,14 +373,14 @@ export const dodgeGame = {
       return;
     }
 
-    drawFloor(now);
-    const sorted = [...g.items].sort((a, b) => zOf(b, now) - zOf(a, now));
-    // Objects still in front of the player are drawn first, then the player,
-    // then objects that already flew past (so they cover the player).
-    for (const it of sorted) if (zOf(it, now) > 0) drawItem(it, now);
+    drawFloor();
+    // Far to near: objects that already flew past the player (behind them),
+    // then the player, then objects still on their way (in front of them).
+    const sorted = [...g.items].sort((a, b) => depthOf(b, now) - depthOf(a, now));
+    for (const it of sorted) if (depthOf(it, now) > PLAYER_D) drawItem(it, now);
     const p = me(now);
     if (p) drawSkeleton(p.b, "rgba(255,255,255,.75)", 5);
-    for (const it of sorted) if (zOf(it, now) <= 0) drawItem(it, now);
+    for (const it of sorted) if (depthOf(it, now) <= PLAYER_D) drawItem(it, now);
 
     if (now < g.flashUntil) {
       ctx.fillStyle = `rgba(239,68,68,${0.45 * ((g.flashUntil - now) / 350)})`;
