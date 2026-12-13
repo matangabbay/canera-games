@@ -1,36 +1,50 @@
-// "דו-קרב": two players stand sideways, facing each other, hands down.
+// "דו-קרב": two players stand sideways, facing each other, hands low.
 // After a random wait the screen shouts "שלפו!" and the first player to
-// raise their "gun" hand to shoulder height wins the round. Moving a hand
-// before the signal is a foul and gives the round to the other player.
+// point their "gun" arm up and toward the opponent wins the round.
+//
+// Every player gets a "draw progress" value per camera frame:
+//   0   = hands low / relaxed
+//   1   = arm raised to about chest-shoulder height AND reaching toward the opponent
+// Small jitter of the tracking barely changes it, so standing still is safe.
+// The exact moment a player crosses 1 is interpolated between camera frames,
+// which gives hundredth-of-a-second timing.
 
 import {
-  DEMO, view, ctx, bodies, torso, demo, fakeBody, drawSkeleton, bigText, sfx, banner, hud, showOver,
+  DEMO, view, ctx, bodies, poseStamp, torso, demo, fakeBody, drawSkeleton, bigText, sfx, banner, hud, showOver,
 } from "../core.js";
 
 const WIN_SCORE = 3;
-const HOLD_MS = 1500;          // both must stand still, hands down, this long
+const HOLD_MS = 1000;            // both players ready this long before the wait starts
 const MIN_WAIT = 2000, MAX_WAIT = 5000;
-const DRAW_TIMEOUT = 4000;     // no one drew: round is replayed
-const SECOND_SHOT_MS = 700;    // after the winner, keep timing the loser a moment
-const RESULT_MS = 2800;
+const DRAW_TIMEOUT = 4000;       // no one drew: round is replayed
+const SECOND_SHOT_MS = 600;      // after the first draw, keep timing the other player
+const RESULT_MS = 3200;
 
-// Wrist positions in torso lengths below the shoulder line.
-const HANDS_DOWN_BELOW = 0.55; // "ready": every visible wrist lower than this
-const DRAWN_ABOVE = 0.3;       // "drawn": any wrist higher than this
-const FOUL_MOVE = 0.35;        // moving a wrist this far before the signal is a foul
+// Draw geometry, in torso lengths (shoulders-to-hips distance).
+const LIFT_FULL = 0.75;          // wrist height: 0 = hip level, 1 = shoulder level
+const REACH_FULL = 0.6;          // wrist distance from the body toward the opponent
+const READY_BELOW = 0.45;        // progress under this counts as "hands low"
+const FOUL_AT = 0.75;            // progress before the signal that counts as starting to draw
+const FOUL_FRAMES = 3;           // ...and it must last this many camera frames in a row
+const CONFIRM_AT = 0.85;         // the frame after crossing must still be this high
+const MIN_REACTION_MS = 100;     // faster than this is a guess, not a reaction
 
 const PLAYERS = [
-  { name: "הכחול", color: "#60a5fa", emoji: "🔵" },
-  { name: "הכתום", color: "#fb923c", emoji: "🟠" },
+  { name: "הכחול", color: "#60a5fa", emoji: "🔵", dir: 1 },   // on the left, faces right
+  { name: "הכתום", color: "#fb923c", emoji: "🟠", dir: -1 },  // on the right, faces left
 ];
 
 const g = {
-  state: "setup", scores: [0, 0], since: null,
-  drawAt: 0, t0: 0, base: [null, null], times: [null, null], winner: null,
-  resultUntil: 0, firstAt: 0, msg: "",
+  state: "setup", scores: [0, 0], since: null, drawAt: 0, t0: 0,
+  lastStamp: -1, track: [], times: [null, null], winner: null, firstAt: 0,
+  resultUntil: 0, early: [false, false],
 };
 
-// The two players, left to right on the screen, each with its torso measure.
+if (DEMO) window.__duel = g; // test hook
+
+const freshTrack = () => [0, 1].map(() => ({ p: 0, prevP: null, prevT: null, foulRun: 0, pending: null }));
+
+// The two players, left to right on the screen.
 function players(now) {
   const list = bodies(now)
     .map((b) => ({ b, t: torso(b) }))
@@ -41,48 +55,94 @@ function players(now) {
   return list.length === 2 ? list : null;
 }
 
-const wrists = (p) => [15, 16].map((i) => ({ i, w: p.b[i] })).filter((x) => x.w);
-const level = (p, w) => (w.y - p.t.sy) / p.t.len; // 0 = shoulders, 1 = hips
-const handsDown = (p) => { const ws = wrists(p); return ws.length > 0 && ws.every(({ w }) => level(p, w) > HANDS_DOWN_BELOW); };
-const hasDrawn = (p) => wrists(p).some(({ w }) => level(p, w) < DRAWN_ABOVE);
-
-// Wrist positions relative to the hips, so swaying the whole body is allowed.
-function snapshot(p) {
-  const s = {};
-  for (const { i, w } of wrists(p)) s[i] = { x: w.x - p.t.hx, y: w.y - p.t.hy };
-  return s;
-}
-function moved(p, base) {
-  if (hasDrawn(p)) return true;
-  for (const { i, w } of wrists(p)) {
-    const b = base?.[i];
-    if (!b) continue;
-    const d = Math.hypot(w.x - p.t.hx - b.x, w.y - p.t.hy - b.y);
-    if (d > FOUL_MOVE * p.t.len) return true;
+// Draw progress of one player (see top of file).
+function progress(pl, dir) {
+  let best = 0;
+  for (const i of [15, 16]) {
+    const w = pl.b[i];
+    if (!w) continue;
+    const lift = (pl.t.hy - w.y) / pl.t.len;
+    const reach = ((w.x - pl.t.cx) * dir) / pl.t.len;
+    best = Math.max(best, Math.min(lift / LIFT_FULL, reach / REACH_FULL));
   }
-  return false;
+  return best;
+}
+
+// Called once per new camera frame with each player's progress.
+function sample(ps, t) {
+  ps.forEach((pl, i) => {
+    const tr = g.track[i];
+    const p = progress(pl, PLAYERS[i].dir);
+
+    if (g.state === "wait") {
+      tr.foulRun = p >= FOUL_AT ? tr.foulRun + 1 : 0;
+    }
+
+    if (g.state === "draw" && g.times[i] == null) {
+      if (tr.pending != null) {
+        // Confirm the crossing on the next frame, so one glitchy frame can't win.
+        if (p >= CONFIRM_AT) g.times[i] = tr.pending - g.t0;
+        tr.pending = null;
+      } else if (p >= 1 && tr.prevP != null && tr.prevP < 1) {
+        // Interpolate when progress crossed 1 between the previous frame and this one.
+        const f = (1 - tr.prevP) / (p - tr.prevP);
+        tr.pending = tr.prevT + f * (t - tr.prevT);
+      }
+    }
+
+    tr.prevP = p;
+    tr.prevT = t;
+    tr.p = p;
+  });
 }
 
 function updateHud() {
   hud(`${PLAYERS[0].emoji} ${g.scores[0]}`, `${PLAYERS[1].emoji} ${g.scores[1]}`);
 }
 
-const fmt = (ms) => `${(ms / 1000).toFixed(3)} שנ'`;
+const sec = (ms) => (ms / 1000).toFixed(2);
 
 function toSetup() {
   g.state = "setup";
   g.since = null;
   g.times = [null, null];
   g.winner = null;
+  g.early = [false, false];
+  g.firstAt = 0;
+  g.track = freshTrack();
 }
 
 function point(winner, msg, now) {
   if (winner != null) g.scores[winner]++;
   updateHud();
-  g.msg = msg;
   banner(msg, winner == null ? "" : "good");
   g.state = "result";
   g.resultUntil = now + RESULT_MS;
+}
+
+function foul(i, now, why) {
+  sfx.bad();
+  point(1 - i, `${PLAYERS[i].name} ${why}! נקודה ל${PLAYERS[1 - i].name}`, now);
+}
+
+function decide(now) {
+  const [a, b] = g.times;
+  // A reaction faster than humanly possible means the player moved before the signal.
+  const early = g.times.map((t) => t != null && t < MIN_REACTION_MS);
+  if (early[0] && early[1]) { sfx.bad(); point(null, "שניכם התחלתם לפני האות 🙃 עוד פעם", now); return; }
+  if (early[0] || early[1]) { foul(early[0] ? 0 : 1, now, "התחיל לשלוף לפני האות"); return; }
+
+  if (a != null && b != null && Math.abs(a - b) < 5) { point(null, `תיקו! ${sec(a)} שנ'`, now); return; }
+  const w = b == null || (a != null && a < b) ? 0 : 1;
+  const loser = g.times[1 - w];
+  sfx.good();
+  point(
+    w,
+    loser != null
+      ? `${PLAYERS[w].name} ניצח! ${sec(g.times[w])} מול ${sec(loser)} (הפרש ${sec(loser - g.times[w])})`
+      : `${PLAYERS[w].name} ניצח! ${sec(g.times[w])} שנ'`,
+    now,
+  );
 }
 
 function finish() {
@@ -106,6 +166,24 @@ function demoBodies() {
   ];
 }
 
+// ---------- Drawing helpers ----------
+
+// Vertical meter next to a player showing how far into a draw they are.
+function meter(pl, i) {
+  const p = Math.min(1.2, g.track[i]?.p || 0);
+  const h = pl.t.len * 1.6, w = 12;
+  const x = pl.t.cx - PLAYERS[i].dir * pl.t.len * 0.9 - w / 2;
+  const y = pl.t.sy - pl.t.len * 0.2;
+  ctx.fillStyle = "rgba(0,0,0,.5)";
+  ctx.fillRect(x, y, w, h);
+  const fill = Math.min(1, p / 1.2);
+  ctx.fillStyle = p < READY_BELOW ? "#4ade80" : p < FOUL_AT ? "#facc15" : "#ef4444";
+  ctx.fillRect(x, y + h * (1 - fill), w, h * fill);
+  // line where a draw counts
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(x - 4, y + h * (1 - 1 / 1.2), w + 8, 3);
+}
+
 // ---------- Game interface ----------
 
 export const duelGame = {
@@ -113,7 +191,7 @@ export const duelGame = {
   title: "דו-קרב",
   icon: "🤠",
   players: "2 שחקנים",
-  desc: "עומדים בצד, אחד מול השני, ידיים למטה. כשמופיע \"שלפו!\" מרימים את האקדח (אצבעות או אקדח צעצוע). מי שזז לפני הזמן מפסיד!",
+  desc: "עומדים בצד, אחד מול השני, ידיים למטה. כשמופיע \"שלפו!\" מכוונים את היד למעלה לכיוון היריב (אצבעות או אקדח צעצוע). מי שמתחיל לשלוף לפני הזמן מפסיד!",
 
   start(now) {
     g.scores = [0, 0];
@@ -124,15 +202,21 @@ export const duelGame = {
 
   update(now) {
     const ps = players(now);
+    const stamp = poseStamp();
+    if (ps && stamp !== g.lastStamp) {
+      g.lastStamp = stamp;
+      sample(ps, stamp);
+    }
+
     switch (g.state) {
       case "setup": {
         if (!ps) { g.since = null; banner("צריך שני שחקנים במסך: עמדו בצד, אחד מול השני"); break; }
-        if (!ps.every(handsDown)) { g.since = null; banner("ידיים למטה, ליד הגוף ✋⬇️"); break; }
+        if (g.track.some((tr) => tr.p >= READY_BELOW)) { g.since = null; banner("ידיים למטה ✋⬇️"); break; }
         g.since ??= now;
         banner("מוכנים…");
         if (now - g.since >= HOLD_MS) {
           g.state = "wait";
-          g.base = ps.map(snapshot);
+          g.track.forEach((tr) => { tr.foulRun = 0; });
           g.drawAt = now + MIN_WAIT + Math.random() * (MAX_WAIT - MIN_WAIT);
           banner("");
           sfx.tick();
@@ -140,42 +224,26 @@ export const duelGame = {
         break;
       }
       case "wait": {
-        if (ps) {
-          const fouls = ps.map((p, i) => moved(p, g.base[i]));
-          if (fouls[0] && fouls[1]) { sfx.bad(); point(null, "שניכם זזתם מוקדם מדי! 🙃 עוד פעם", now); break; }
-          const f = fouls.indexOf(true);
-          if (f >= 0) {
-            sfx.bad();
-            point(1 - f, `${PLAYERS[f].name} זז מוקדם מדי! נקודה ל${PLAYERS[1 - f].name}`, now);
-            break;
-          }
-        }
+        const fouls = g.track.map((tr) => tr.foulRun >= FOUL_FRAMES);
+        if (fouls[0] && fouls[1]) { sfx.bad(); point(null, "שניכם שלפתם מוקדם מדי 🙃 עוד פעם", now); break; }
+        if (fouls[0] || fouls[1]) { foul(fouls[0] ? 0 : 1, now, "שלף מוקדם מדי"); break; }
         if (now >= g.drawAt) {
           g.state = "draw";
           g.t0 = now;
           g.times = [null, null];
           g.winner = null;
+          g.track.forEach((tr) => { tr.pending = null; });
           sfx.bang();
         }
         break;
       }
       case "draw": {
-        if (ps) {
-          ps.forEach((p, i) => { if (g.times[i] == null && hasDrawn(p)) g.times[i] = now - g.t0; });
-        }
-        const [a, b] = g.times;
-        if (g.winner == null && (a != null || b != null)) {
-          g.firstAt = now;
-          g.winner = a != null && b != null && a === b ? "tie" : a != null && (b == null || a < b) ? 0 : 1;
-        }
-        const both = a != null && b != null;
-        if (g.winner != null && (both || now - g.firstAt > SECOND_SHOT_MS)) {
-          if (g.winner === "tie") { point(null, `תיקו! ${fmt(a)}`, now); break; }
-          const w = g.winner;
-          sfx.good();
-          const loser = g.times[1 - w];
-          point(w, `${PLAYERS[w].name} מהיר יותר! ${fmt(g.times[w])}` + (loser != null ? ` מול ${fmt(loser)}` : ""), now);
-        } else if (g.winner == null && now - g.t0 > DRAW_TIMEOUT) {
+        const got = g.times.filter((t) => t != null).length;
+        if (got && !g.firstAt) g.firstAt = now;
+        if (got === 2 || (got === 1 && now - g.firstAt > SECOND_SHOT_MS)) {
+          g.firstAt = 0;
+          decide(now);
+        } else if (!got && now - g.t0 > DRAW_TIMEOUT) {
           point(null, "אף אחד לא שלף… עוד פעם", now);
         }
         break;
@@ -195,12 +263,13 @@ export const duelGame = {
     const ps = players(now);
 
     if (ps) {
-      ps.forEach((p, i) => {
-        drawSkeleton(p.b, PLAYERS[i].color, 7);
-        const head = p.b[0] || { x: p.t.cx, y: p.t.sy - p.t.len * 0.5 };
-        const y = Math.max(40, head.y - p.t.len * 0.55);
+      ps.forEach((pl, i) => {
+        drawSkeleton(pl.b, PLAYERS[i].color, 7);
+        if (g.state !== "result") meter(pl, i);
+        const head = pl.b[0] || { x: pl.t.cx, y: pl.t.sy - pl.t.len * 0.5 };
+        const y = Math.max(40, head.y - pl.t.len * 0.55);
         if (g.times[i] != null && (g.state === "draw" || g.state === "result")) {
-          bigText(fmt(g.times[i]), head.x, y, 0.06, PLAYERS[i].color);
+          bigText(sec(g.times[i]), head.x, y, 0.08, PLAYERS[i].color);
         } else {
           bigText(PLAYERS[i].emoji, head.x, y, 0.07);
         }
@@ -211,7 +280,7 @@ export const duelGame = {
 
     if (g.state === "wait") {
       bigText("חכו…", W / 2, H * 0.2, 0.14);
-    } else if (g.state === "draw" && g.winner == null) {
+    } else if (g.state === "draw" && !g.times.some((t) => t != null)) {
       ctx.fillStyle = "rgba(250, 204, 21, .18)";
       ctx.fillRect(0, 0, W, H);
       bigText("שלפו!", W / 2, H * 0.2, 0.22, "#facc15");

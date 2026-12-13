@@ -55,7 +55,7 @@ export async function startCamera() {
   }
   camera.stream = await navigator.mediaDevices.getUserMedia({
     audio: false,
-    video: { facingMode: camera.facing, width: { ideal: 1280 }, height: { ideal: 720 } },
+    video: { facingMode: camera.facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } },
   });
   video.srcObject = camera.stream;
   await video.play();
@@ -103,6 +103,7 @@ let lastVideoTime = -1;
 
 // Games set this in demo mode to produce fake bodies.
 export const demo = { bodies: () => [] };
+if (DEMO) window.__demo = demo; // test hook
 
 export function detect(now) {
   if (DEMO) {
@@ -133,6 +134,9 @@ export function detect(now) {
 }
 
 export const bodies = (now) => (now - pose.at < POSE_STALE_MS ? pose.list : []);
+
+// Time of the latest detection with bodies in it; changes once per new camera frame.
+export const poseStamp = () => pose.at;
 
 // Shoulder/hip line of a body, used to measure poses independent of distance.
 export function torso(body) {
