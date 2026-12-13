@@ -6,6 +6,9 @@ const MP_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSI
 const MODEL_URL =
   "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
 
+const GESTURE_URL =
+  "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task";
+
 const MIN_VISIBILITY = 0.5;
 const MIN_POINTS_FOR_BODY = 4;
 const POSE_STALE_MS = 500; // forget bodies if nothing was detected for this long
@@ -62,11 +65,20 @@ export async function startCamera() {
   lastVideoTime = -1;
 }
 
+let visionLib = null;
+async function vision() {
+  if (!visionLib) {
+    const mod = await import(`${MP_BASE}/vision_bundle.mjs`);
+    const fileset = await mod.FilesetResolver.forVisionTasks(`${MP_BASE}/wasm`);
+    visionLib = { mod, fileset };
+  }
+  return visionLib;
+}
+
 let landmarker = null;
 export async function loadModel() {
   if (DEMO || landmarker) return;
-  const { FilesetResolver, PoseLandmarker } = await import(`${MP_BASE}/vision_bundle.mjs`);
-  const fileset = await FilesetResolver.forVisionTasks(`${MP_BASE}/wasm`);
+  const { mod: { PoseLandmarker }, fileset } = await vision();
   const options = (delegate) => ({
     baseOptions: { modelAssetPath: MODEL_URL, delegate },
     runningMode: "VIDEO",
@@ -78,6 +90,74 @@ export async function loadModel() {
     console.warn("GPU delegate failed, falling back to CPU", e);
     landmarker = await PoseLandmarker.createFromOptions(fileset, options("CPU"));
   }
+}
+
+// ---------- Thumbs-up (hand gesture) ----------
+// The gesture model needs the hand to be fairly big in the picture, and from
+// 2-3 meters it is tiny. So we use the body tracking to find each wrist, cut
+// out a square around the hand, enlarge it, and look for a thumbs-up there.
+
+let gesture = null;
+let gestureLoading = null;
+export function loadGesture() {
+  if (DEMO) return Promise.resolve();
+  gestureLoading ??= (async () => {
+    const { mod: { GestureRecognizer }, fileset } = await vision();
+    const options = (delegate) => ({
+      baseOptions: { modelAssetPath: GESTURE_URL, delegate },
+      runningMode: "IMAGE",
+      numHands: 1,
+      minHandDetectionConfidence: 0.3,
+      minHandPresenceConfidence: 0.3,
+    });
+    try {
+      gesture = await GestureRecognizer.createFromOptions(fileset, options("GPU"));
+    } catch (e) {
+      console.warn("GPU delegate failed for gestures, falling back to CPU", e);
+      gesture = await GestureRecognizer.createFromOptions(fileset, options("CPU"));
+    }
+    gesture.recognize(crop); // warm-up: the first run is slow, do it while "loading"
+  })();
+  return gestureLoading;
+}
+
+const CROP = 256;
+const crop = document.createElement("canvas");
+crop.width = crop.height = CROP;
+const cropCtx = crop.getContext("2d", { willReadFrequently: false });
+
+// True if anyone in the picture is showing a thumbs-up right now.
+export function thumbsUp(now) {
+  if (DEMO) return !!demo.thumbsUp?.();
+  if (!gesture || video.readyState < 2) return false;
+  const r = videoRect();
+  const vw = video.videoWidth, vh = video.videoHeight;
+  const toVideo = (x, y) => {
+    let nx = (x - r.x) / r.w;
+    if (mirrored()) nx = 1 - nx;
+    return { x: nx * vw, y: ((y - r.y) / r.h) * vh };
+  };
+
+  for (const b of bodies(now)) {
+    const t = torso(b);
+    if (!t) continue;
+    for (const [wi, ei] of [[15, 13], [16, 14]]) {
+      const w = b[wi];
+      if (!w) continue;
+      const e = b[ei];
+      // The hand continues past the wrist, in the elbow -> wrist direction.
+      const cx = e ? w.x + (w.x - e.x) * 0.4 : w.x;
+      const cy = e ? w.y + (w.y - e.y) * 0.4 : w.y;
+      const c = toVideo(cx, cy);
+      const side = ((t.len * 1.1) / r.w) * vw;
+      cropCtx.fillStyle = "#000";
+      cropCtx.fillRect(0, 0, CROP, CROP);
+      cropCtx.drawImage(video, c.x - side / 2, c.y - side / 2, side, side, 0, 0, CROP, CROP);
+      const top = gesture.recognize(crop).gestures?.[0]?.[0];
+      if (top && top.categoryName === "Thumb_Up" && top.score > 0.5) return true;
+    }
+  }
+  return false;
 }
 
 export function errorText(err) {
