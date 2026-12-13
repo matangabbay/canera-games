@@ -9,15 +9,16 @@
 // enough. Holding the sword still in the path of a fruit (or bomb) does nothing.
 
 import {
-  DEMO, view, ctx, bodies, poseStamp, torso, demo, fakeBody, bigText, sfx, banner, hud, showOver,
+  DEMO, view, ctx, bodies, poseStamp, torso, demo, fakeBody, drawSkeleton, EMOJI_FONT, sfx, banner, hud, showOver,
 } from "../core.js";
 import { createGate } from "./gate.js";
+import { fx } from "../fx.js";
 
 const gate = createGate();
 
 const START_LIVES = 3;
 const BLADE = 1.3;         // blade length, in torso lengths (shoulders-to-hips)
-const MIN_SPEED = 2.5;     // blade tip speed to cut, torso lengths per second
+const MIN_SPEED = 2.3;     // blade tip speed to cut, torso lengths per second
 const TRAIL_MS = 180;
 const SWITCH_RATIO = 1.8;  // other hand must move this many times more...
 const SWITCH_MIN = 1.5;    // ...and at least this fast (torso lengths / s)...
@@ -34,7 +35,7 @@ const g = {
   state: "calibrate", score: 0, lives: START_LIVES, items: [], pieces: [], drops: [],
   blades: [null, null], trails: [[], []], lastStamp: -1, nextWave: 0, waves: 0,
   hand: null, act: [0, 0], switchSince: null,
-  flash: 0, boom: null, endAt: 0, msgUntil: 0,
+  flash: 0, boom: null, endAt: 0, msgUntil: 0, slashes: [], sparkAt: 0,
   best: Number(localStorage.getItem("best-sword")) || 0,
 };
 
@@ -183,17 +184,23 @@ function slash(k, cur, t) {
     cutFruit(it, pos, Math.atan2(cur.b.y - prev.b.y, cur.b.x - prev.b.x), t);
   }
   if (combo) {
+    sfx.slice();
     sfx.good();
     if (combo >= 2) {
       g.score += combo - 1; // bonus
       banner(`קומבו ×${combo}! +${combo - 1} 🔥`, "good");
       g.msgUntil = performance.now() + 900;
+      fx.text(`×${combo}`, cur.b.x, cur.b.y - 40, "#facc15", 0.13, 1100);
+      fx.shake(6, 200);
     }
     updateHud();
   }
 }
 
 function cutFruit(it, pos, angle, t) {
+  g.slashes.push({ x: pos.x, y: pos.y, angle, r: it.r, t0: performance.now() });
+  fx.text("+1", pos.x, pos.y - it.r * 1.2, "#fff", 0.07, 700);
+  fx.burst(pos.x, pos.y, [it.color, it.color, "#fff"], 12, { speed: 0.5, size: 5, gravity: 1.4 });
   for (const side of [-1, 1]) {
     g.pieces.push({
       e: it.e, r: it.r, t0: t, x0: pos.x, y0: pos.y, rot: pos.rot, angle, side,
@@ -210,6 +217,11 @@ function cutFruit(it, pos, angle, t) {
 
 function explode(it, pos, t) {
   g.boom = { x: pos.x, y: pos.y, t0: t };
+  fx.shake(30, 700);
+  fx.flash("255,255,255", 0.8, 450);
+  fx.sparks(pos.x, pos.y, ["#fde68a", "#fb923c", "#fff"], 40, { speed: 1.4, life: 600 });
+  fx.burst(pos.x, pos.y, ["#1f2937", "#4b5563", "#fb923c"], 24, { speed: 0.7, size: 10, gravity: 0.6, life: 1000 });
+  fx.ring(pos.x, pos.y, "#fb923c", it.r, Math.max(view.W, view.H) * 0.6, 700, 14);
   g.flash = t;
   sfx.bang();
   sfx.bad();
@@ -228,7 +240,12 @@ function finish() {
     g.best = g.score;
     localStorage.setItem("best-sword", String(g.best));
   }
-  showOver(g.boom ? "בום! חתכת פצצה 💣" : "המשחק נגמר", `${g.score} פירות`, `השיא שלך: ${g.best}`);
+  const record = g.score > 0 && g.score > g.prevBest;
+  if (record) { fx.confetti(); sfx.record(); }
+  showOver(
+    record ? (g.boom ? "💣 בום! אבל שיא חדש 🏆" : "🏆 שיא חדש!") : g.boom ? "בום! חתכת פצצה 💣" : "המשחק נגמר",
+    `${g.score} פירות`, `השיא שלך: ${g.best}`, null, { win: record },
+  );
 }
 
 // ---------- Drawing ----------
@@ -237,7 +254,7 @@ function emoji(e, x, y, r, rot) {
   ctx.save();
   ctx.translate(x, y);
   ctx.rotate(rot);
-  ctx.font = `${r * 1.9}px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`;
+  ctx.font = `${r * 1.9}px ${EMOJI_FONT}`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillText(e, 0, r * 0.08);
@@ -248,14 +265,27 @@ function drawBlade(k, now) {
   const bl = g.blades[k];
   const trail = g.trails[k].filter((p) => now - p.t < TRAIL_MS);
   g.trails[k] = trail;
+  // Slash trail: the whole area the blade swept, fading out behind it.
   if (trail.length > 1) {
     ctx.save();
+    for (let i = 1; i < trail.length; i++) {
+      const p0 = trail[i - 1], p1 = trail[i];
+      const a = 1 - (now - p1.t) / TRAIL_MS;
+      ctx.fillStyle = `rgba(125, 211, 252, ${0.32 * a})`;
+      ctx.beginPath();
+      ctx.moveTo(p0.ax + (p0.x - p0.ax) * 0.35, p0.ay + (p0.y - p0.ay) * 0.35);
+      ctx.lineTo(p0.x, p0.y);
+      ctx.lineTo(p1.x, p1.y);
+      ctx.lineTo(p1.ax + (p1.x - p1.ax) * 0.35, p1.ay + (p1.y - p1.ay) * 0.35);
+      ctx.closePath();
+      ctx.fill();
+    }
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     for (let i = 1; i < trail.length; i++) {
       const a = 1 - (now - trail[i].t) / TRAIL_MS;
-      ctx.strokeStyle = `rgba(186, 230, 253, ${0.55 * a})`;
-      ctx.lineWidth = 14 * a + 2;
+      ctx.strokeStyle = `rgba(224, 242, 254, ${0.8 * a})`;
+      ctx.lineWidth = 10 * a + 1;
       ctx.beginPath();
       ctx.moveTo(trail[i - 1].x, trail[i - 1].y);
       ctx.lineTo(trail[i].x, trail[i].y);
@@ -265,25 +295,64 @@ function drawBlade(k, now) {
   }
   if (!bl || now - bl.t > 400) return;
 
+  const w = Math.max(6, bl.len * 0.07);
   ctx.save();
   ctx.lineCap = "round";
-  ctx.shadowColor = "#7dd3fc";
-  ctx.shadowBlur = 24;
-  ctx.strokeStyle = "rgba(224, 242, 254, .95)";
-  ctx.lineWidth = Math.max(6, bl.len * 0.07);
+  // Outer glow
+  ctx.strokeStyle = "rgba(56, 189, 248, .25)";
+  ctx.lineWidth = w * 3.2;
   ctx.beginPath();
   ctx.moveTo(bl.a.x, bl.a.y);
   ctx.lineTo(bl.b.x, bl.b.y);
   ctx.stroke();
+  // Blade: bright at the hilt, cooler toward the tip
+  const grad = ctx.createLinearGradient(bl.a.x, bl.a.y, bl.b.x, bl.b.y);
+  grad.addColorStop(0, "#ffffff");
+  grad.addColorStop(0.6, "#bae6fd");
+  grad.addColorStop(1, "#38bdf8");
+  ctx.shadowColor = "#38bdf8";
+  ctx.shadowBlur = 20;
+  ctx.strokeStyle = grad;
+  ctx.lineWidth = w;
+  ctx.stroke();
   ctx.shadowBlur = 0;
-  // Hilt: a short gold bar across the blade at the hand
+  // Hilt: a gold cross-guard and a short grip
   const hx = -bl.dy * bl.len * 0.18, hy = bl.dx * bl.len * 0.18;
   ctx.strokeStyle = "#fbbf24";
-  ctx.lineWidth = Math.max(5, bl.len * 0.06);
+  ctx.lineWidth = Math.max(6, bl.len * 0.065);
   ctx.beginPath();
   ctx.moveTo(bl.a.x - hx, bl.a.y - hy);
   ctx.lineTo(bl.a.x + hx, bl.a.y + hy);
   ctx.stroke();
+  ctx.strokeStyle = "#92400e";
+  ctx.lineWidth = Math.max(5, bl.len * 0.055);
+  ctx.beginPath();
+  ctx.moveTo(bl.a.x, bl.a.y);
+  ctx.lineTo(bl.a.x - bl.dx * bl.len * 0.16, bl.a.y - bl.dy * bl.len * 0.16);
+  ctx.stroke();
+  ctx.fillStyle = "#fde68a";
+  ctx.beginPath();
+  ctx.arc(bl.a.x, bl.a.y, w * 0.55, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+// A bright flash along the cut line, for a moment after a fruit is cut.
+function drawSlashes(now) {
+  g.slashes = g.slashes.filter((sl) => now - sl.t0 < 220);
+  ctx.save();
+  ctx.lineCap = "round";
+  for (const sl of g.slashes) {
+    const k = Math.max(0, (now - sl.t0) / 220);
+    const L = sl.r * (1.6 + k * 1.2);
+    const dx = Math.cos(sl.angle) * L, dy = Math.sin(sl.angle) * L;
+    ctx.strokeStyle = `rgba(255,255,255,${1 - k})`;
+    ctx.lineWidth = 7 * (1 - k) + 1;
+    ctx.beginPath();
+    ctx.moveTo(sl.x - dx, sl.y - dy);
+    ctx.lineTo(sl.x + dx, sl.y + dy);
+    ctx.stroke();
+  }
   ctx.restore();
 }
 
@@ -305,6 +374,8 @@ export const swordGame = {
   id: "sword",
   title: "חרב הפירות",
   icon: "🗡️",
+  accent: "#38bdf8",
+  best: () => (g.best ? `🏆 ${g.best}` : ""),
   players: "שחקן אחד",
   desc: "חרב זוהרת ביד שמניפים. פירות נזרקים אליכם: הניפו את החרב וחתכו אותם. פרי שנופל שלם מוריד חיים, ופצצה אסור לחתוך!",
 
@@ -312,7 +383,7 @@ export const swordGame = {
     Object.assign(g, {
       state: "calibrate", score: 0, lives: START_LIVES, items: [], pieces: [], drops: [],
       blades: [null, null], trails: [[], []], waves: 0, flash: 0, boom: null, msgUntil: 0,
-      hand: null, act: [0, 0], switchSince: null,
+      hand: null, act: [0, 0], switchSince: null, slashes: [], prevBest: g.best,
     });
     demo.bodies = demoBodies;
     gate.reset();
@@ -330,7 +401,7 @@ export const swordGame = {
       const k = g.hand;
       if (k != null) {
         if (g.state === "play") slash(k, cur[k], stamp);
-        if (cur[k]) g.trails[k].push({ x: cur[k].b.x, y: cur[k].b.y, t: stamp });
+        if (cur[k]) g.trails[k].push({ ax: cur[k].a.x, ay: cur[k].a.y, x: cur[k].b.x, y: cur[k].b.y, t: stamp });
       }
       cur.forEach((bl, i) => { g.blades[i] = bl || g.blades[i]; });
     }
@@ -358,6 +429,9 @@ export const swordGame = {
           if (!it.bomb) {
             g.lives--;
             sfx.bad();
+            fx.shake(8, 300);
+            fx.flash("244,63,94", 0.3, 300);
+            fx.burst(Math.min(view.W - 20, Math.max(20, pos.x)), view.H - 10, "#fb7185", 10, { speed: 0.5, angle: -Math.PI / 2, spread: 1.4 });
             banner("פרי נפל! 💔", "bad");
             g.msgUntil = now + 800;
             updateHud();
@@ -404,16 +478,35 @@ export const swordGame = {
       if (now < it.t0) continue;
       const pos = posOf(it, now);
       if (it.bomb) {
-        // Pulsing red warning ring
+        // Pulsing red warning ring and a sparking fuse
+        const pulse = Math.sin(now / 70);
+        ctx.save();
         ctx.beginPath();
-        ctx.arc(pos.x, pos.y, it.r * (1.15 + 0.1 * Math.sin(now / 70)), 0, Math.PI * 2);
-        ctx.strokeStyle = "rgba(239, 68, 68, .9)";
+        ctx.arc(pos.x, pos.y, it.r * (1.25 + 0.1 * pulse), 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(239, 68, 68, ${0.12 + 0.08 * pulse})`;
+        ctx.fill();
+        ctx.strokeStyle = "rgba(239, 68, 68, .95)";
         ctx.lineWidth = 5;
         ctx.stroke();
+        ctx.restore();
+        if (now - (it.sparkAt || 0) > 45) {
+          it.sparkAt = now;
+          const fx0 = it.r * 0.55, fy0 = -it.r * 0.75, c = Math.cos(pos.rot), sn = Math.sin(pos.rot);
+          fx.sparks(pos.x + fx0 * c - fy0 * sn, pos.y + fx0 * sn + fy0 * c, ["#fde68a", "#fb923c"], 2, { speed: 0.25, life: 260 });
+        }
+      } else {
+        const glow = ctx.createRadialGradient(pos.x, pos.y, it.r * 0.3, pos.x, pos.y, it.r * 1.5);
+        glow.addColorStop(0, `${it.color}55`);
+        glow.addColorStop(1, `${it.color}00`);
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(pos.x, pos.y, it.r * 1.5, 0, Math.PI * 2);
+        ctx.fill();
       }
       emoji(it.e, pos.x, pos.y, it.r, pos.rot);
     }
 
+    drawSlashes(now);
     if (g.state !== "calibrate" && g.hand != null) drawBlade(g.hand, now);
 
     if (g.boom) {
@@ -428,6 +521,8 @@ export const swordGame = {
     }
 
     if (g.state === "calibrate") {
+      const p = me(now);
+      if (p) drawSkeleton(p.b, "rgba(125, 211, 252, .55)", 4);
       if (g.hand != null) drawBlade(g.hand, now);
       gate.draw(now);
     }

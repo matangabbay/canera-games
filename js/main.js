@@ -1,8 +1,9 @@
 // Menu, game selection and the main loop.
 
 import {
-  DEMO, $, camera, startCamera, loadModel, errorText, detect, drawCamera, initAudio, banner,
+  DEMO, $, ctx, view, camera, startCamera, loadModel, errorText, detect, drawCamera, initAudio, banner,
 } from "./core.js";
+import { fx } from "./fx.js";
 import { xGame } from "./games/xgame.js";
 import { duelGame } from "./games/duel.js";
 import { dodgeGame } from "./games/dodge.js";
@@ -12,7 +13,7 @@ import { raceGame } from "./games/race.js";
 const GAMES = [xGame, dodgeGame, swordGame, raceGame, duelGame];
 
 // Shown at the bottom of the menu, to see which version is running.
-const VERSION = "2026-12-13 · 9";
+const VERSION = "2026-12-13 · 10";
 
 const ui = {
   records: $("records"), recordsTitle: $("records-title"), recordsBody: $("records-body"),
@@ -32,8 +33,17 @@ function frame(now) {
     detect(now);
     current.update(now);
   }
+  const shake = fx.offset(now);
+  if (shake) {
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, view.W, view.H);
+    ctx.save();
+    ctx.translate(shake.x, shake.y);
+  }
   drawCamera();
   if (current) current.draw(now);
+  fx.draw(now);
+  if (shake) ctx.restore();
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
@@ -42,20 +52,24 @@ requestAnimationFrame(frame);
 
 function renderMenu() {
   ui.list.replaceChildren(
-    ...GAMES.map((game) => {
+    ...GAMES.map((game, i) => {
       const b = document.createElement("button");
       b.className = "game-card";
+      b.style.setProperty("--accent", game.accent || "#f87171");
+      b.style.setProperty("--i", i);
       b.innerHTML = `
         <span class="game-icon"></span>
         <span class="game-text">
           <span class="game-title"></span>
           <span class="game-players"></span>
           <span class="game-desc"></span>
-        </span>`;
+        </span>
+        <span class="game-best"></span>`;
       b.querySelector(".game-icon").textContent = game.icon;
       b.querySelector(".game-title").textContent = game.title;
       b.querySelector(".game-players").textContent = game.players;
       b.querySelector(".game-desc").textContent = game.desc;
+      b.querySelector(".game-best").textContent = game.best?.() || "";
       b.addEventListener("click", () => (game.options ? showOptions(game, b) : play(game, b)));
       return b;
     }),
@@ -67,9 +81,10 @@ function showOptions(game, card) {
   const o = game.options;
   $("options-title").textContent = o.title;
   $("options-list").replaceChildren(
-    ...o.choices().map((c) => {
+    ...o.choices().map((c, i) => {
       const b = document.createElement("button");
       b.className = "option-btn" + (c.value === o.current() ? " current" : "");
+      b.style.setProperty("--i", i);
       const t = document.createElement("b");
       t.textContent = c.label;
       const s = document.createElement("span");
@@ -117,6 +132,8 @@ function showMenu() {
   current = null;
   if (updateReady) { location.reload(); return; }
   banner("");
+  fx.reset();
+  renderMenu(); // fresh best scores, and the cards animate in again
   ui.hud.hidden = true;
   ui.over.hidden = true;
   ui.menu.hidden = false;
@@ -141,6 +158,7 @@ async function play(game, card) {
     ui.menu.hidden = true;
     ui.hud.hidden = false;
     current = game;
+    fx.reset();
     game.start(performance.now());
   } catch (err) {
     console.error(err);
@@ -162,6 +180,7 @@ document.querySelectorAll(".seg").forEach((b) =>
 ui.again.addEventListener("click", () => {
   ui.over.hidden = true;
   ui.hud.hidden = false;
+  fx.reset();
   current.start(performance.now());
 });
 ui.toMenu.addEventListener("click", showMenu);
@@ -232,6 +251,8 @@ window.addEventListener("load", () => setTimeout(checkForUpdate, 1000));
 
 $("version").textContent = `גרסה ${VERSION}`;
 
-renderMenu();
+// Canvas text uses the same font as the menus once it has loaded.
+document.fonts?.load?.("800 20px Rubik").catch(() => {});
+
 renderMenuExtras();
 showMenu();

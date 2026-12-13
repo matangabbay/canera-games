@@ -83,6 +83,11 @@ export async function loadModel() {
     baseOptions: { modelAssetPath: MODEL_URL, delegate },
     runningMode: "VIDEO",
     numPoses: MAX_BODIES,
+    // A bit more forgiving than the defaults (0.5): keeps tracking players who
+    // are far away or partly in shadow.
+    minPoseDetectionConfidence: 0.4,
+    minPosePresenceConfidence: 0.4,
+    minTrackingConfidence: 0.4,
   });
   try {
     landmarker = await PoseLandmarker.createFromOptions(fileset, options("GPU"));
@@ -178,16 +183,87 @@ export function errorText(err) {
 // A "body" is an array of 33 MediaPipe pose landmarks in screen pixels:
 // each entry is {x, y} or null when that point is not visible.
 
-const pose = { list: [], at: -Infinity };
+const pose = { list: [], raw: [], at: -Infinity };
 let lastVideoTime = -1;
 
-// Games set this in demo mode to produce fake bodies.
+// For demo mode: games set this to produce fake bodies.
 export const demo = { bodies: () => [] };
-if (DEMO) window.__demo = demo; // test hook
+
+// ---------- Smoothing ----------
+// The tracking "shivers" a few pixels from frame to frame even when a player
+// stands still. Every point goes through a One Euro filter: strong smoothing
+// while the point is still, almost none while it moves fast (so no lag on a
+// real move). Each person is followed from frame to frame, so two players'
+// points are never mixed up, and a point that vanishes for a moment (a hand
+// in front of the body) keeps its last place for a short while.
+
+const SMOOTH_MIN_CUTOFF = 1.4; // Hz: smoothing when still (lower = smoother)
+const SMOOTH_BETA = 4;         // how fast smoothing fades as the point speeds up
+const SMOOTH_D_CUTOFF = 1;     // Hz: smoothing of the speed estimate
+const HOLD_MS = 160;           // keep a vanished point this long
+const MATCH_DIST = 0.3;        // a person moves less than this between frames (screen heights)
+
+let tracks = [];
+
+const lowpass = (cutoff, dt) => 1 / (1 + 1 / (2 * Math.PI * cutoff * dt));
+
+function centroid(body) {
+  let x = 0, y = 0, n = 0;
+  for (const i of [0, 11, 12, 23, 24]) if (body[i]) { x += body[i].x; y += body[i].y; n++; }
+  if (!n) for (const p of body) if (p) { x += p.x; y += p.y; n++; }
+  return n ? { x: x / n, y: y / n } : { x: 0, y: 0 };
+}
+
+function smooth(list, now) {
+  const H = view.H || 1;
+  const centers = list.map(centroid);
+  // Match each body to the nearest person from the previous frames.
+  const pairs = [];
+  centers.forEach((c, i) => tracks.forEach((tr, j) => {
+    const d = Math.hypot(c.x - tr.c.x, c.y - tr.c.y) / H;
+    if (d < MATCH_DIST) pairs.push([d, i, j]);
+  }));
+  pairs.sort((a, b) => a[0] - b[0]);
+  const owner = list.map(() => null), used = new Set();
+  for (const [, i, j] of pairs) if (owner[i] == null && !used.has(j)) { owner[i] = j; used.add(j); }
+
+  const next = [];
+  const out = list.map((body, i) => {
+    const tr = owner[i] != null ? tracks[owner[i]] : { f: Array(body.length).fill(null) };
+    tr.c = centers[i];
+    tr.t = now;
+    next.push(tr);
+    return body.map((p, k) => {
+      const f = tr.f[k];
+      if (!p) {
+        if (f && now - f.t <= HOLD_MS) return { x: f.x, y: f.y };
+        tr.f[k] = null;
+        return null;
+      }
+      if (!f || now - f.t > HOLD_MS * 2) {
+        tr.f[k] = { x: p.x, y: p.y, dx: 0, dy: 0, t: now };
+        return { x: p.x, y: p.y };
+      }
+      const dt = Math.max(0.004, (now - f.t) / 1000);
+      const ad = lowpass(SMOOTH_D_CUTOFF, dt);
+      f.dx += ((p.x - f.x) / dt - f.dx) * ad;
+      f.dy += ((p.y - f.y) / dt - f.dy) * ad;
+      const a = lowpass(SMOOTH_MIN_CUTOFF + (SMOOTH_BETA * Math.hypot(f.dx, f.dy)) / H, dt);
+      f.x += (p.x - f.x) * a;
+      f.y += (p.y - f.y) * a;
+      f.t = now;
+      return { x: f.x, y: f.y };
+    });
+  });
+  // People not seen this frame are kept a little longer (they may come back).
+  for (const tr of tracks) if (!next.includes(tr) && now - tr.t < 600) next.push(tr);
+  tracks = next;
+  return out;
+}
 
 export function detect(now) {
   if (DEMO) {
-    pose.list = demo.bodies();
+    pose.list = pose.raw = demo.bodies();
     pose.at = now;
     return;
   }
@@ -208,12 +284,18 @@ export function detect(now) {
     if (seen >= MIN_POINTS_FOR_BODY) list.push(body);
   }
   if (list.length) {
-    pose.list = list;
+    pose.raw = list;
+    pose.list = smooth(list, now);
     pose.at = now;
   }
 }
 
+export const _smooth = smooth; // for tests
+
+// Smoothed bodies: steady points, for almost everything.
 export const bodies = (now) => (now - pose.at < POSE_STALE_MS ? pose.list : []);
+// Unsmoothed bodies, exactly as tracked: for precise timing (the duel).
+export const rawBodies = (now) => (now - pose.at < POSE_STALE_MS ? pose.raw : []);
 
 // Time of the latest detection with bodies in it; changes once per new camera frame.
 export const poseStamp = () => pose.at;
@@ -254,75 +336,157 @@ export function fakeBody(cx, { crouch = 0, gun = 0 } = {}) {
 
 // ---------- Drawing ----------
 
+export const FONT = 'Rubik, "Heebo", system-ui, -apple-system, Arial, sans-serif';
+export const EMOJI_FONT = '"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif';
+
+// Soft dark edges over the camera picture: the game graphics stand out and
+// the picture looks less "raw".
+let vignette = null, vignetteKey = "";
+function vignetteFill() {
+  const { W, H } = view;
+  const key = `${W}x${H}`;
+  if (key !== vignetteKey) {
+    vignetteKey = key;
+    vignette = ctx.createRadialGradient(W / 2, H * 0.45, Math.min(W, H) * 0.3, W / 2, H * 0.5, Math.hypot(W, H) * 0.62);
+    vignette.addColorStop(0, "rgba(4, 6, 14, 0.05)");
+    vignette.addColorStop(1, "rgba(4, 6, 14, 0.62)");
+  }
+  return vignette;
+}
+
 export function drawCamera() {
   const { W, H } = view;
-  ctx.fillStyle = DEMO ? "#1b2130" : "#0b0d12";
-  ctx.fillRect(0, 0, W, H);
-  if (DEMO || video.readyState < 2) return;
-  const r = videoRect();
-  ctx.save();
-  if (mirrored()) {
-    ctx.translate(W, 0);
-    ctx.scale(-1, 1);
-    ctx.drawImage(video, W - r.x - r.w, r.y, r.w, r.h);
+  if (DEMO || video.readyState < 2) {
+    const bg = ctx.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, "#1a2140");
+    bg.addColorStop(1, "#0b0e1a");
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
   } else {
-    ctx.drawImage(video, r.x, r.y, r.w, r.h);
+    ctx.fillStyle = "#05070d";
+    ctx.fillRect(0, 0, W, H);
+    const r = videoRect();
+    ctx.save();
+    if (mirrored()) {
+      ctx.translate(W, 0);
+      ctx.scale(-1, 1);
+      ctx.drawImage(video, W - r.x - r.w, r.y, r.w, r.h);
+    } else {
+      ctx.drawImage(video, r.x, r.y, r.w, r.h);
+    }
+    ctx.restore();
   }
-  ctx.restore();
+  ctx.fillStyle = vignetteFill();
+  ctx.fillRect(0, 0, W, H);
 }
 
 const BONES = [
   [11, 12], [11, 13], [13, 15], [12, 14], [14, 16],
   [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28],
 ];
+const JOINTS = [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
+
+// Neon-style skeleton: a soft wide glow, a colored line and a bright core.
 export function drawSkeleton(body, color, width = 6) {
-  ctx.strokeStyle = color;
-  ctx.lineWidth = width;
-  ctx.lineCap = "round";
-  ctx.beginPath();
+  const path = new Path2D();
   for (const [a, b] of BONES) {
-    if (body[a] && body[b]) { ctx.moveTo(body[a].x, body[a].y); ctx.lineTo(body[b].x, body[b].y); }
+    if (body[a] && body[b]) { path.moveTo(body[a].x, body[a].y); path.lineTo(body[b].x, body[b].y); }
   }
-  ctx.stroke();
-  if (body[0]) {
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = color;
+  ctx.globalAlpha = 0.22;
+  ctx.lineWidth = width * 3;
+  ctx.stroke(path);
+  ctx.globalAlpha = 1;
+  ctx.lineWidth = width;
+  ctx.stroke(path);
+  ctx.strokeStyle = "rgba(255,255,255,.55)";
+  ctx.lineWidth = Math.max(1.5, width * 0.32);
+  ctx.stroke(path);
+
+  // Joints
+  ctx.fillStyle = "#fff";
+  for (const i of JOINTS) {
+    const p = body[i];
+    if (!p) continue;
     ctx.beginPath();
-    ctx.arc(body[0].x, body[0].y, width * 2.2, 0, Math.PI * 2);
-    ctx.fillStyle = color;
+    ctx.arc(p.x, p.y, width * 0.62, 0, Math.PI * 2);
     ctx.fill();
   }
+  // Head: a glowing ring sized from the shoulders
+  if (body[0]) {
+    const sw = body[11] && body[12] ? Math.hypot(body[11].x - body[12].x, body[11].y - body[12].y) : width * 9;
+    const r = Math.max(width * 2.2, sw * 0.32);
+    ctx.beginPath();
+    ctx.arc(body[0].x, body[0].y, r, 0, Math.PI * 2);
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = 0.25;
+    ctx.lineWidth = width * 2.6;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = width * 0.8;
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 export function dot(p, r, fill) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, r * 1.9, 0, Math.PI * 2);
+  ctx.fillStyle = fill;
+  ctx.globalAlpha = 0.25;
+  ctx.fill();
+  ctx.globalAlpha = 1;
   ctx.beginPath();
   ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
-  ctx.fillStyle = fill;
   ctx.fill();
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = "rgba(0,0,0,.6)";
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = "rgba(0,0,0,.55)";
   ctx.stroke();
+  ctx.restore();
 }
 
 // Big outlined text drawn on the canvas. size is a fraction of the short screen side.
 export function bigText(text, x, y, size, color = "#fff") {
   const fs = Math.min(view.W, view.H) * size;
-  ctx.font = `800 ${fs}px system-ui, -apple-system, Arial, sans-serif`;
+  ctx.font = `800 ${fs}px ${FONT}`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.lineJoin = "round";
-  ctx.lineWidth = fs * 0.1;
-  ctx.strokeStyle = "rgba(0,0,0,.75)";
+  ctx.lineWidth = fs * 0.14;
+  ctx.strokeStyle = "rgba(4, 6, 14, .78)";
   ctx.strokeText(text, x, y);
   ctx.fillStyle = color;
   ctx.fillText(text, x, y);
 }
 
-// Shrinking time bar along the top of the screen.
+// Shrinking time bar along the top of the screen: green, then amber, then red.
 export function timeBar(frac) {
   const { W } = view;
-  ctx.fillStyle = "rgba(0,0,0,.45)";
-  ctx.fillRect(0, 0, W, 10);
-  ctx.fillStyle = frac > 0.4 ? "#facc15" : "#ef4444";
-  ctx.fillRect((W * (1 - frac)) / 2, 0, W * frac, 10);
+  const f = Math.max(0, Math.min(1, frac));
+  const h = 8, y = 4;
+  ctx.save();
+  ctx.fillStyle = "rgba(4, 6, 14, .5)";
+  ctx.beginPath();
+  ctx.roundRect(W * 0.04, y, W * 0.92, h, h / 2);
+  ctx.fill();
+  const color = f > 0.55 ? "#4ade80" : f > 0.3 ? "#facc15" : "#f87171";
+  const w = W * 0.92 * f;
+  if (w > 1) {
+    ctx.fillStyle = color;
+    ctx.globalAlpha = 0.3;
+    ctx.beginPath();
+    ctx.roundRect((W - w) / 2 - 4, y - 4, w + 8, h + 8, h);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.beginPath();
+    ctx.roundRect((W - w) / 2, y, w, h, h / 2);
+    ctx.fill();
+  }
+  ctx.restore();
 }
 
 // ---------- Sound ----------
@@ -333,40 +497,66 @@ export function initAudio() {
   audio.resume?.();
 }
 
-function beep(freq, ms, type = "sine", vol = 0.2) {
+function beep(freq, ms, type = "sine", vol = 0.2, at = 0) {
   if (!audio) return;
+  const t = audio.currentTime + at;
   const o = audio.createOscillator();
   const g = audio.createGain();
   o.type = type;
   o.frequency.value = freq;
-  g.gain.setValueAtTime(vol, audio.currentTime);
-  g.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + ms / 1000);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.linearRampToValueAtTime(vol, t + 0.008); // no click at the start
+  g.gain.exponentialRampToValueAtTime(0.001, t + ms / 1000);
   o.connect(g).connect(audio.destination);
-  o.start();
-  o.stop(audio.currentTime + ms / 1000);
+  o.start(t);
+  o.stop(t + ms / 1000 + 0.02);
+}
+
+let noiseBuf = null;
+// Filtered noise: whooshes, slices and explosions.
+function noise(ms, { type = "bandpass", freq = 1800, to = null, q = 1, vol = 0.3 } = {}) {
+  if (!audio) return;
+  if (!noiseBuf) {
+    noiseBuf = audio.createBuffer(1, audio.sampleRate, audio.sampleRate);
+    const d = noiseBuf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  }
+  const t = audio.currentTime, len = ms / 1000;
+  const src = audio.createBufferSource();
+  src.buffer = noiseBuf;
+  const f = audio.createBiquadFilter();
+  f.type = type;
+  f.Q.value = q;
+  f.frequency.setValueAtTime(freq, t);
+  if (to) f.frequency.exponentialRampToValueAtTime(to, t + len);
+  const g = audio.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.linearRampToValueAtTime(vol, t + 0.01);
+  g.gain.exponentialRampToValueAtTime(0.001, t + len);
+  src.connect(f).connect(g).connect(audio.destination);
+  src.start(t);
+  src.stop(t + len + 0.02);
 }
 
 function bang() {
-  if (!audio) return;
-  const len = 0.35;
-  const buf = audio.createBuffer(1, audio.sampleRate * len, audio.sampleRate);
-  const data = buf.getChannelData(0);
-  for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / data.length, 3);
-  const src = audio.createBufferSource();
-  const g = audio.createGain();
-  g.gain.value = 0.6;
-  src.buffer = buf;
-  src.connect(g).connect(audio.destination);
-  src.start();
+  noise(450, { type: "lowpass", freq: 3000, to: 200, q: 0.7, vol: 0.9 });
+  beep(90, 300, "sine", 0.35);
 }
 
 export const sfx = {
-  tick: () => beep(660, 120, "square", 0.08),
-  go: () => beep(880, 180, "square", 0.12),
-  good: () => { beep(660, 120); setTimeout(() => beep(990, 200), 110); },
-  bad: () => beep(160, 450, "sawtooth", 0.18),
+  tick: () => beep(740, 90, "square", 0.06),
+  go: () => { beep(880, 160, "square", 0.1); beep(1320, 220, "triangle", 0.1, 0.06); },
+  good: () => { beep(784, 110, "triangle", 0.16); beep(1175, 200, "triangle", 0.14, 0.09); },
+  bad: () => { beep(196, 420, "sawtooth", 0.12); beep(147, 480, "square", 0.06, 0.05); },
   bang,
-  win: () => [523, 659, 784, 1047].forEach((f, i) => setTimeout(() => beep(f, 220, "triangle", 0.18), i * 130)),
+  slice: () => noise(160, { freq: 2600, to: 900, q: 1.4, vol: 0.35 }),
+  whoosh: () => noise(300, { freq: 500, to: 2200, q: 0.8, vol: 0.18 }),
+  pop: () => beep(520 + Math.random() * 200, 70, "sine", 0.12),
+  win: () => [523, 659, 784, 1047].forEach((f, i) => beep(f, 260, "triangle", 0.16, i * 0.12)),
+  record: () => {
+    [523, 659, 784, 1047, 1319].forEach((f, i) => beep(f, 240, "triangle", 0.15, i * 0.1));
+    beep(1568, 600, "sine", 0.1, 0.5);
+  },
 };
 
 // ---------- Banner, HUD, game-over screen ----------
@@ -378,23 +568,56 @@ const ui = {
 };
 
 export function banner(text, kind = "") {
-  if (ui.banner.textContent !== text) ui.banner.textContent = text;
-  ui.banner.className = kind;
-  ui.banner.hidden = !text;
+  const b = ui.banner;
+  if (b.textContent !== text || b.dataset.kind !== kind) {
+    b.textContent = text;
+    b.dataset.kind = kind;
+    b.className = kind;
+    void b.offsetWidth; // restart the pop-in animation
+    b.className = `${kind} pop`;
+  }
+  b.hidden = !text;
+}
+
+function setPill(el, text) {
+  if (el.textContent === text) return;
+  el.textContent = text;
+  el.classList.remove("bump");
+  void el.offsetWidth;
+  el.classList.add("bump");
 }
 
 export function hud(a, b) {
-  ui.hudA.textContent = a;
-  ui.hudB.textContent = b;
+  setPill(ui.hudA, a);
+  setPill(ui.hudB, b);
+}
+
+// The big result counts up when it starts with a number ("12 נקודות", "9.42 שנ'").
+let countAnim = 0;
+function countUp(el, text) {
+  cancelAnimationFrame(countAnim);
+  const m = /^(\d+(?:\.(\d+))?)(.*)$/s.exec(text);
+  if (!m || Number(m[1]) === 0) { el.textContent = text; return; }
+  const to = Number(m[1]), dec = m[2]?.length || 0, rest = m[3];
+  const t0 = performance.now(), dur = 700;
+  const step = (now) => {
+    const k = Math.min(1, (now - t0) / dur);
+    const e = 1 - Math.pow(1 - k, 3);
+    el.textContent = (to * e).toFixed(dec) + rest;
+    if (k < 1) countAnim = requestAnimationFrame(step);
+  };
+  step(t0);
 }
 
 // extra: an optional element (e.g. a records table) shown under the text.
-export function showOver(title, big, sub, extra) {
+// opts.win: a celebration (new record or a win): golden title.
+export function showOver(title, big, sub, extra, opts = {}) {
   banner("");
   ui.overTitle.textContent = title;
-  ui.overBig.textContent = big;
+  countUp(ui.overBig, big);
   ui.overSub.textContent = sub || "";
   ui.overExtra.replaceChildren(...(extra ? [extra] : []));
+  ui.over.classList.toggle("win", !!opts.win);
   ui.hud.hidden = true;
   ui.over.hidden = false;
 }

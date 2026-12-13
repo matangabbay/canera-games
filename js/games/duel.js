@@ -10,8 +10,9 @@
 // which gives hundredth-of-a-second timing.
 
 import {
-  DEMO, view, ctx, bodies, poseStamp, torso, demo, fakeBody, drawSkeleton, bigText, sfx, banner, hud, showOver,
+  DEMO, view, ctx, bodies, rawBodies, poseStamp, torso, demo, fakeBody, drawSkeleton, bigText, sfx, banner, hud, showOver,
 } from "../core.js";
+import { fx } from "../fx.js";
 
 const WIN_SCORE = 3;
 const HOLD_MS = 1000;            // both players ready this long before the wait starts
@@ -44,9 +45,10 @@ if (DEMO) window.__duel = g; // test hook
 
 const freshTrack = () => [0, 1].map(() => ({ p: 0, prevP: null, prevT: null, foulRun: 0, pending: null }));
 
-// The two players, left to right on the screen.
-function players(now) {
-  const list = bodies(now)
+// The two players, left to right on the screen. Timing uses the unsmoothed
+// tracking (raw), so no smoothing delay can shift a reaction time.
+function players(now, raw = false) {
+  const list = (raw ? rawBodies : bodies)(now)
     .map((b) => ({ b, t: torso(b) }))
     .filter((p) => p.t)
     .sort((a, b) => b.t.len - a.t.len)
@@ -101,6 +103,8 @@ function updateHud() {
 }
 
 const sec = (ms) => (ms / 1000).toFixed(2);
+// Gap between two times, from the rounded times shown, so 0.28 vs 0.36 is always 0.08.
+const gap = (a, b) => ((Math.round(b / 10) - Math.round(a / 10)) / 100).toFixed(2);
 
 function toSetup() {
   g.state = "setup";
@@ -122,6 +126,8 @@ function point(winner, msg, now) {
 
 function foul(i, now, why) {
   sfx.bad();
+  fx.shake(10, 350);
+  fx.flash("244,63,94", 0.35, 350);
   point(1 - i, `${PLAYERS[i].name} ${why}! נקודה ל${PLAYERS[1 - i].name}`, now);
 }
 
@@ -132,24 +138,44 @@ function decide(now) {
   if (early[0] && early[1]) { sfx.bad(); point(null, "שניכם התחלתם לפני האות 🙃 עוד פעם", now); return; }
   if (early[0] || early[1]) { foul(early[0] ? 0 : 1, now, "התחיל לשלוף לפני האות"); return; }
 
-  if (a != null && b != null && Math.abs(a - b) < 5) { point(null, `תיקו! ${sec(a)} שנ'`, now); return; }
+  // Same time to the hundredth of a second: a tie.
+  if (a != null && b != null && Math.round(a / 10) === Math.round(b / 10)) { point(null, `תיקו! ${sec(a)} שנ'`, now); return; }
   const w = b == null || (a != null && a < b) ? 0 : 1;
   const loser = g.times[1 - w];
   sfx.good();
+  shot(w, now);
   point(
     w,
     loser != null
-      ? `${PLAYERS[w].name} ניצח! ${sec(g.times[w])} מול ${sec(loser)} (הפרש ${sec(loser - g.times[w])})`
+      ? `${PLAYERS[w].name} ניצח! ${sec(g.times[w])} מול ${sec(loser)} (הפרש ${gap(g.times[w], loser)})`
       : `${PLAYERS[w].name} ניצח! ${sec(g.times[w])} שנ'`,
     now,
   );
 }
 
+// Muzzle flash at the winner's drawing hand, and the loser "gets hit".
+function shot(w, now) {
+  const ps = players(now);
+  if (!ps) return;
+  const pl = ps[w], dir = PLAYERS[w].dir;
+  const hands = [pl.b[15], pl.b[16]].filter(Boolean);
+  if (!hands.length) return;
+  const hand = hands.reduce((a, h) => ((h.x - a.x) * dir > 0 ? h : a));
+  const mx = hand.x + dir * pl.t.len * 0.25, my = hand.y;
+  fx.sparks(mx, my, ["#fde68a", "#fb923c", "#fff"], 22, { speed: 1.2, angle: dir > 0 ? 0 : Math.PI, spread: 1.1 });
+  fx.ring(mx, my, "#fde68a", 6, pl.t.len * 0.8, 350, 8);
+  fx.flash("253,230,138", 0.35, 250);
+  const other = ps[1 - w];
+  fx.shake(10, 300);
+  fx.burst(other.t.cx, other.t.sy, ["#fff", PLAYERS[1 - w].color], 14, { speed: 0.4, size: 5 });
+}
+
 function finish() {
   g.state = "over";
   const w = g.scores[0] > g.scores[1] ? 0 : 1;
-  sfx.win();
-  showOver(`${PLAYERS[w].name} ניצח בדו-קרב! 🏆`, `${g.scores[0]} : ${g.scores[1]}`, "");
+  sfx.record();
+  fx.confetti(120);
+  showOver(`${PLAYERS[w].name} ניצח בדו-קרב! 🏆`, `${g.scores[0]} : ${g.scores[1]}`, "", null, { win: true });
 }
 
 // ---------- Demo controls: A = left player draws, L = right player draws ----------
@@ -190,8 +216,9 @@ export const duelGame = {
   id: "duel",
   title: "דו-קרב",
   icon: "🤠",
+  accent: "#facc15",
   players: "2 שחקנים",
-  desc: "עומדים בצד, אחד מול השני, ידיים למטה. כשמופיע \"שלפו!\" מכוונים את היד למעלה לכיוון היריב (אצבעות או אקדח צעצוע). מי שמתחיל לשלוף לפני הזמן מפסיד!",
+  desc: "עומדים בצד, אחד מול השני, ידיים למטה. ב\"שלפו!\" מכוונים את היד ליריב, באצבעות או באקדח צעצוע. מי ששולף לפני הזמן מפסיד!",
 
   start(now) {
     g.scores = [0, 0];
@@ -201,7 +228,7 @@ export const duelGame = {
   },
 
   update(now) {
-    const ps = players(now);
+    const ps = players(now, true);
     const stamp = poseStamp();
     if (ps && stamp !== g.lastStamp) {
       g.lastStamp = stamp;
@@ -234,6 +261,7 @@ export const duelGame = {
           g.winner = null;
           g.track.forEach((tr) => { tr.pending = null; });
           sfx.bang();
+          fx.flash("250,204,21", 0.4, 250);
         }
         break;
       }
@@ -279,11 +307,15 @@ export const duelGame = {
     }
 
     if (g.state === "wait") {
-      bigText("חכו…", W / 2, H * 0.2, 0.14);
+      // Tension: the picture darkens and "wait" breathes slowly.
+      ctx.fillStyle = "rgba(4,6,14,.3)";
+      ctx.fillRect(0, 0, W, H);
+      bigText("חכו…", W / 2, H * 0.2, 0.14 * (1 + 0.05 * Math.sin(now / 180)));
     } else if (g.state === "draw" && !g.times.some((t) => t != null)) {
       ctx.fillStyle = "rgba(250, 204, 21, .18)";
       ctx.fillRect(0, 0, W, H);
-      bigText("שלפו!", W / 2, H * 0.2, 0.22, "#facc15");
+      const k = Math.min(1, (now - g.t0) / 140);
+      bigText("שלפו!", W / 2, H * 0.2, 0.22 * (1.5 - 0.5 * k), "#facc15");
     }
   },
 };

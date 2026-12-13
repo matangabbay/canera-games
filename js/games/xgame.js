@@ -2,9 +2,10 @@
 // countdown ends, no body point may be inside an X tile.
 
 import {
-  DEMO, view, ctx, bodies, demo, fakeBody, dot, bigText, timeBar, sfx, banner, hud, showOver, shuffle,
+  DEMO, view, ctx, bodies, demo, fakeBody, dot, drawSkeleton, bigText, timeBar, sfx, banner, hud, showOver, shuffle,
 } from "../core.js";
 import { createGate } from "./gate.js";
+import { fx } from "../fx.js";
 
 const gate = createGate();
 
@@ -16,7 +17,7 @@ const START_LIVES = 3;
 const g = {
   state: "calibrate", score: 0, lives: START_LIVES, round: 0,
   cols: 6, rows: 4, xs: new Set(), duck: false,
-  roundStart: 0, roundDur: 5000, lastTick: 0, resultUntil: 0,
+  roundStart: 0, roundDur: 5000, lastTick: 0, resultUntil: 0, order: new Map(), resultAt: 0, good: false,
   best: Number(localStorage.getItem("best")) || 0,
 };
 
@@ -90,6 +91,8 @@ function startRound(now) {
     g.duck = !!xs;
   }
   g.xs = xs || scatterPattern(pts);
+  // Pop-in order of the tiles (a quick ripple across the screen)
+  g.order = new Map(shuffle([...g.xs]).map((t, i) => [t, i]));
 
   g.roundDur = Math.max(2200, 5000 - (g.round - 1) * 150);
   g.roundStart = now;
@@ -106,7 +109,22 @@ function endRound(now) {
   else if (pts.some(inX)) msg = "נתפסת באיקס! ❌";
   else { good = true; msg = ["יופי! ✅", "מעולה! 🔥", "בדיוק בזמן! ⚡"][Math.floor(Math.random() * 3)]; }
 
-  if (good) { g.score++; sfx.good(); } else { g.lives--; sfx.bad(); }
+  if (good) {
+    g.score++;
+    sfx.good();
+    const head = pts.find((p) => p.head) || pts[0];
+    fx.text("+1", head.x, head.y - 50, "#4ade80", 0.1);
+    fx.ring(head.x, head.y, "#4ade80", 10, Math.min(view.W, view.H) * 0.25, 550);
+    for (const p of pts.filter((_, i) => i % 3 === 0)) fx.burst(p.x, p.y, ["#4ade80", "#bbf7d0"], 5, { speed: 0.3, size: 4 });
+  } else {
+    g.lives--;
+    sfx.bad();
+    fx.shake(16);
+    fx.flash("244,63,94", 0.35, 400);
+    for (const p of pts.filter(inX)) fx.sparks(p.x, p.y, "#fca5a5", 8);
+  }
+  g.good = good;
+  g.resultAt = now;
   updateHud();
   banner(msg, good ? "good" : "bad");
   g.state = "result";
@@ -119,7 +137,9 @@ function finish() {
     g.best = g.score;
     localStorage.setItem("best", String(g.best));
   }
-  showOver("המשחק נגמר", `${g.score} נקודות`, `השיא שלך: ${g.best}`);
+  const record = g.score > 0 && g.score === g.best && g.score > g.prevBest;
+  if (record) { fx.confetti(); sfx.record(); }
+  showOver(record ? "🏆 שיא חדש!" : "המשחק נגמר", `${g.score} נקודות`, `השיא שלך: ${g.best}`, null, { win: record });
 }
 
 // ---------- Demo controls ----------
@@ -143,11 +163,13 @@ export const xGame = {
   id: "x",
   title: "צא מהאיקס",
   icon: "❌",
+  accent: "#fb7185",
+  best: () => (g.best ? `🏆 ${g.best}` : ""),
   players: "שחקן אחד או יותר",
   desc: "ריבועים עם איקס מופיעים על המסך. הוציאו את כל הגוף מהם לפני שהזמן נגמר. לפעמים צריך להתכופף!",
 
   start(now) {
-    Object.assign(g, { state: "calibrate", score: 0, lives: START_LIVES, round: 0, xs: new Set() });
+    Object.assign(g, { state: "calibrate", score: 0, lives: START_LIVES, round: 0, xs: new Set(), prevBest: g.best });
     demo.bodies = demoBodies;
     gate.reset();
     updateHud();
@@ -183,30 +205,57 @@ export const xGame = {
       const cw = W / g.cols, rh = H / g.rows;
       const hot = new Set(pts.filter(inX).map(tileOf));
       const pulse = 0.5 + 0.5 * Math.sin(now / 90);
-      const gap = Math.min(cw, rh) * 0.06;
+      const gap = Math.min(cw, rh) * 0.07;
+      // After a round won, the tiles fly away.
+      const out = g.state === "result" && g.good ? Math.min(1, (now - g.resultAt) / 350) : 0;
 
       for (const t of g.xs) {
         const c = t % g.cols, r = Math.floor(t / g.cols);
-        const x = c * cw + gap, y = r * rh + gap, w = cw - 2 * gap, h = rh - 2 * gap;
-        ctx.fillStyle = `rgba(239, 68, 68, ${hot.has(t) ? 0.45 + 0.25 * pulse : 0.38})`;
+        const age = now - g.roundStart - (g.order.get(t) || 0) * 28;
+        if (age < 0) continue;
+        const k = Math.min(1, age / 260);
+        // ease-out-back: a little overshoot
+        const grow = 1 + 2.2 * Math.pow(k - 1, 3) + 1.2 * Math.pow(k - 1, 2);
+        const sc = Math.max(0.01, grow * (1 - out));
+        const x0 = c * cw + gap, y0 = r * rh + gap, w0 = cw - 2 * gap, h0 = rh - 2 * gap;
+        const w = w0 * sc, h = h0 * sc, x = x0 + (w0 - w) / 2, y = y0 + (h0 - h) / 2;
+        const isHot = hot.has(t) && g.state === "play";
+
+        ctx.save();
+        ctx.globalAlpha = Math.min(1, k * 2) * (1 - out);
+        // Glow
+        ctx.fillStyle = `rgba(244, 63, 94, ${isHot ? 0.35 + 0.3 * pulse : 0.18})`;
         ctx.beginPath();
-        ctx.roundRect(x, y, w, h, gap * 1.5);
+        ctx.roundRect(x - 6, y - 6, w + 12, h + 12, gap * 2.4);
         ctx.fill();
-        ctx.strokeStyle = "rgba(255,255,255,.35)";
-        ctx.lineWidth = 2;
+        // Tile
+        const grad = ctx.createLinearGradient(x, y, x, y + h);
+        grad.addColorStop(0, `rgba(251, 113, 133, ${isHot ? 0.7 : 0.5})`);
+        grad.addColorStop(1, `rgba(190, 18, 60, ${isHot ? 0.72 : 0.5})`);
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.roundRect(x, y, w, h, gap * 1.6);
+        ctx.fill();
+        ctx.strokeStyle = isHot ? "#fff" : "rgba(255, 228, 230, .55)";
+        ctx.lineWidth = isHot ? 3 : 2;
         ctx.stroke();
 
-        const s = Math.min(w, h) * 0.32, cx = x + w / 2, cy = y + h / 2;
-        ctx.strokeStyle = "rgba(255,255,255,.9)";
-        ctx.lineWidth = Math.max(6, s * 0.22);
+        const s2 = Math.min(w, h) * 0.26, cx = x + w / 2, cy = y + h / 2;
         ctx.lineCap = "round";
         ctx.beginPath();
-        ctx.moveTo(cx - s, cy - s); ctx.lineTo(cx + s, cy + s);
-        ctx.moveTo(cx + s, cy - s); ctx.lineTo(cx - s, cy + s);
+        ctx.moveTo(cx - s2, cy - s2); ctx.lineTo(cx + s2, cy + s2);
+        ctx.moveTo(cx + s2, cy - s2); ctx.lineTo(cx - s2, cy + s2);
+        ctx.strokeStyle = "rgba(255,255,255,.3)";
+        ctx.lineWidth = Math.max(10, s2 * 0.45);
         ctx.stroke();
+        ctx.strokeStyle = "#fff";
+        ctx.lineWidth = Math.max(5, s2 * 0.22);
+        ctx.stroke();
+        ctx.restore();
       }
     }
 
+    for (const b of bodies(now)) drawSkeleton(b, "rgba(255,255,255,.55)", 4);
     for (const p of pts) {
       const bad = playing && inX(p);
       dot(p, bad ? 11 : 8, bad ? "#ef4444" : "#ffffff");
@@ -217,7 +266,11 @@ export const xGame = {
     if (g.state === "play") {
       const left = Math.max(0, g.roundDur - (now - g.roundStart));
       timeBar(left / g.roundDur);
-      bigText(String(Math.ceil(left / 1000)), view.W / 2, view.H * 0.16, 0.2);
+      // Each second pops in; the last two are red.
+      const sec = Math.ceil(left / 1000);
+      const ph = 1 - ((left / 1000) % 1 || 1);
+      const pop = ph < 0.15 ? 0.7 + 0.5 * (ph / 0.15) : 1.2 - 0.2 * Math.min(1, (ph - 0.15) / 0.3);
+      bigText(String(sec), view.W / 2, view.H * 0.16, 0.18 * pop, sec <= 2 ? "#fb7185" : "#fff");
     }
   },
 };

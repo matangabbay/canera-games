@@ -3,9 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-  <meta name="theme-color" content="#0b0d12">
+  <meta name="theme-color" content="#070912">
   <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="משחקי מצלמה">
   <title>משחקי מצלמה</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon-180.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;700;800;900&display=swap">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -19,8 +26,12 @@
       <span class="pill" id="hud-b"></span>
     </div>
     <div class="hud-group">
-      <button class="icon-btn" id="btn-flip" title="החלף מצלמה" aria-label="החלף מצלמה">🔄</button>
-      <button class="icon-btn" id="btn-exit" title="לתפריט" aria-label="לתפריט">✕</button>
+      <button class="icon-btn" id="btn-flip" title="החלף מצלמה" aria-label="החלף מצלמה">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9a8 8 0 0 1 14.5-3.5L20 7M20 3v4h-4M20 15a8 8 0 0 1-14.5 3.5L4 17M4 21v-4h4"/></svg>
+      </button>
+      <button class="icon-btn" id="btn-exit" title="לתפריט" aria-label="לתפריט">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
     </div>
   </div>
 
@@ -28,14 +39,28 @@
   <div id="banner" hidden></div>
 
   <!-- Game menu -->
-  <section class="overlay" id="menu">
-    <div class="card">
-      <h1>משחקי מצלמה</h1>
-      <p class="tip">📱 טלפון <b>לרוחב</b>, 2–3 מטר מכם, כל הגוף בתמונה · 📺 שקפו את המסך לטלוויזיה</p>
-      <div class="choice" role="group" aria-label="בחירת מצלמה">
-        <button class="seg" data-facing="user">מצלמה קדמית</button>
-        <button class="seg" data-facing="environment">מצלמה אחורית</button>
+  <section class="overlay solid" id="menu">
+    <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
+    <div class="card menu-card">
+      <div class="menu-top">
+        <header class="brand">
+          <img class="logo" src="icon.svg" alt="" width="52" height="52">
+          <div>
+            <h1>משחקי מצלמה</h1>
+            <p class="tagline">הגוף שלכם הוא השלט</p>
+          </div>
+        </header>
+        <div class="choice" role="group" aria-label="בחירת מצלמה">
+          <button class="seg" data-facing="user">🤳 קדמית</button>
+          <button class="seg" data-facing="environment">📷 אחורית</button>
+        </div>
       </div>
+      <ul class="tips">
+        <li>📱 טלפון לרוחב</li>
+        <li>📏 2–3 מטר מכם</li>
+        <li>🧍 כל הגוף בתמונה</li>
+        <li>📺 שיקוף לטלוויזיה</li>
+      </ul>
       <div id="game-list"></div>
       <div id="menu-extra"></div>
       <p class="error" id="error" hidden></p>
@@ -44,7 +69,8 @@
   </section>
 
   <!-- Game options (e.g. race distance), shown before the game starts -->
-  <section class="overlay" id="options" hidden>
+  <section class="overlay solid" id="options" hidden>
+    <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
     <div class="card">
       <h2 id="options-title"></h2>
       <div id="options-list"></div>
@@ -53,7 +79,8 @@
   </section>
 
   <!-- Records (opened from the menu) -->
-  <section class="overlay" id="records" hidden>
+  <section class="overlay solid" id="records" hidden>
+    <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
     <div class="card">
       <h2 id="records-title"></h2>
       <div id="records-body"></div>
@@ -63,13 +90,15 @@
 
   <!-- Game over -->
   <section class="overlay" id="over" hidden>
-    <div class="card">
+    <div class="card over-card">
       <h2 id="over-title"></h2>
       <p class="big-score" id="over-big"></p>
       <p class="muted" id="over-sub"></p>
       <div id="over-extra"></div>
-      <button class="primary" id="btn-again">שחק שוב</button>
-      <button class="secondary" id="btn-menu">לתפריט המשחקים</button>
+      <div class="over-buttons">
+        <button class="primary" id="btn-again">↻ שחק שוב</button>
+        <button class="secondary" id="btn-menu">לתפריט המשחקים</button>
+      </div>
     </div>
   </section>
 

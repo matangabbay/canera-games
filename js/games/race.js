@@ -4,9 +4,10 @@
 // times go into a records table kept on the phone.
 
 import {
-  DEMO, view, ctx, bodies, poseStamp, torso, demo, fakeBody, drawSkeleton, bigText, sfx, banner, hud, showOver,
+  DEMO, view, ctx, bodies, poseStamp, torso, demo, fakeBody, drawSkeleton, bigText, FONT, EMOJI_FONT, sfx, banner, hud, showOver,
 } from "../core.js";
 import { createGate } from "./gate.js";
+import { fx } from "../fx.js";
 
 const gate = createGate();
 
@@ -143,7 +144,11 @@ function step(r, p, t) {
   const side = d < -LIFT ? "L" : d > LIFT ? "R" : null;
   if (side && side !== r.side) {
     r.side = side;
-    if (g.state === "race" && r.finish == null) r.steps.push(t);
+    if (g.state === "race" && r.finish == null) {
+      r.steps.push(t);
+      const knee = p.b[side === "L" ? 25 : 26] || p.b[side === "L" ? 27 : 28];
+      if (knee) fx.ring(knee.x, knee.y, r.color, 6, p.t.len * 0.3, 300, 4);
+    }
   }
 }
 
@@ -164,6 +169,7 @@ function startRace(now) {
   banner("רוצו! 🏃💨", "good");
   setTimeout(() => { if (g.state === "race") banner(""); }, 1200);
   sfx.bang();
+  fx.flash("255,255,255", 0.4, 300);
   updateHud();
 }
 
@@ -191,15 +197,19 @@ function finishRace() {
       showOver("הזמן נגמר ⏱", `${Math.floor(r.dist)} מ'`, "נסו לרוץ מהר יותר כדי להגיע לסיום", table);
     } else {
       const place = places[0];
-      showOver(place === 1 ? "🏆 שיא חדש!" : "🏁 סיימת!", `${fmt(r.finish)} שנ'`, `${DIST} מ' · מקום ${place} בטבלת השיאים`, table);
+      if (place === 1) { fx.confetti(); sfx.record(); }
+      showOver(place === 1 ? "🏆 שיא חדש!" : "🏁 סיימת!", `${fmt(r.finish)} שנ'`, `${DIST} מ' · מקום ${place} בטבלת השיאים`, table, { win: place === 1 });
     }
     return;
   }
   const done = g.runners.filter((r) => r.finish != null).sort((a, b) => a.finish - b.finish);
-  const title = done.length ? `${done[0].name} ניצח! 🏆` : "אף אחד לא סיים ⏱";
+  const gap = (Math.round(done[1]?.finish / 10) - Math.round(done[0]?.finish / 10)) * 10; // from the shown (rounded) times
+  const tie = done.length === 2 && gap === 0;
+  const title = tie ? "תיקו! 🤝" : done.length ? `${done[0].name} ניצח! 🏆` : "אף אחד לא סיים ⏱";
   const big = g.runners.map((r) => `${r.emoji} ${r.finish != null ? fmt(r.finish) : `${Math.floor(r.dist)} מ'`}`).join("   ");
-  const sub = `${DIST} מ'` + (done.length === 2 ? ` · הפרש: ${fmt(done[1].finish - done[0].finish)} שנ'` : "");
-  showOver(title, big, sub, table);
+  const sub = `${DIST} מ'` + (done.length === 2 ? ` · הפרש: ${fmt(gap)} שנ'` : "");
+  if (done.length) fx.confetti(110);
+  showOver(title, big, sub, table, { win: done.length > 0 });
 }
 
 // ---------- Drawing ----------
@@ -216,10 +226,19 @@ function drawTrack(now) {
   const tb = trackBox();
   const { top, left, right, laneH, start, finish, bottom } = tb;
   ctx.save();
-  ctx.fillStyle = "rgba(9, 12, 20, .72)";
+  const panel = ctx.createLinearGradient(0, top - 10, 0, bottom + 10);
+  panel.addColorStop(0, "rgba(28, 33, 56, .82)");
+  panel.addColorStop(1, "rgba(10, 13, 26, .86)");
+  ctx.fillStyle = panel;
   ctx.beginPath();
-  ctx.roundRect(left, top - 10, right - left, bottom - top + 20, 16);
+  ctx.roundRect(left, top - 10, right - left, bottom - top + 20, 18);
   ctx.fill();
+  ctx.strokeStyle = "rgba(255,255,255,.1)";
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  // Running track surface
+  ctx.fillStyle = "rgba(190, 70, 50, .28)";
+  ctx.fillRect(start, top, finish - start, bottom - top);
 
   // Lanes and distance marks
   ctx.strokeStyle = "rgba(255,255,255,.2)";
@@ -230,10 +249,11 @@ function drawTrack(now) {
     ctx.lineTo(finish, top + i * laneH);
     ctx.stroke();
   }
-  ctx.font = "600 13px system-ui, sans-serif";
+  ctx.font = `600 13px ${FONT}`;
   ctx.fillStyle = "rgba(255,255,255,.55)";
   ctx.textAlign = "center";
-  for (const m of [0, 0.25, 0.5, 0.75].map((f) => f * DIST)) {
+  const every = DIST <= 50 ? DIST / 5 : DIST / 4; // 5, 10 or 25 m
+  for (let m = 0; m < DIST; m += every) {
     const x = start + ((finish - start) * m) / DIST;
     ctx.fillRect(x - 1, top, 2, bottom - top);
     if (m) ctx.fillText(`${m}`, x + 12, top + 10);
@@ -254,22 +274,47 @@ function drawTrack(now) {
     const cy = top + laneH * (i + 0.5);
     const x = start + (finish - start) * Math.min(1, r.dist / DIST);
     const bob = r.v > 0.5 && r.finish == null ? Math.sin(r.dist * 3) * laneH * 0.08 : 0;
-    // Lane color strip
-    ctx.fillStyle = r.color;
-    ctx.globalAlpha = 0.25;
-    ctx.fillRect(start, cy - laneH / 2 + 4, x - start, laneH - 8);
+    // Lane color strip, brightest right behind the runner
+    const strip = ctx.createLinearGradient(start, 0, Math.max(start + 1, x), 0);
+    strip.addColorStop(0, "rgba(255,255,255,0)");
+    strip.addColorStop(1, r.color);
+    ctx.fillStyle = strip;
+    ctx.globalAlpha = 0.4;
+    ctx.fillRect(start, cy - laneH / 2 + 5, x - start, laneH - 10);
+    ctx.globalAlpha = 1;
+    // Speed lines behind a fast runner
+    if (r.v > 2.5 && r.finish == null) {
+      ctx.strokeStyle = "rgba(255,255,255,.5)";
+      ctx.lineWidth = 2;
+      ctx.lineCap = "round";
+      for (const j of [0, 2]) {
+        const ly = cy + (j - 1) * laneH * 0.36;
+        const len = laneH * (0.3 + 0.25 * ((j + Math.floor(now / 60)) % 3)) * Math.min(1, r.v / 6);
+        ctx.beginPath();
+        ctx.moveTo(x - laneH * 0.45, ly);
+        ctx.lineTo(x - laneH * 0.45 - len, ly);
+        ctx.stroke();
+      }
+    }
+    // Glow under the runner
+    const glow = ctx.createRadialGradient(x, cy, 2, x, cy, laneH * 0.6);
+    glow.addColorStop(0, r.color);
+    glow.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.globalAlpha = 0.45;
+    ctx.fillStyle = glow;
+    ctx.fillRect(x - laneH * 0.6, cy - laneH * 0.6, laneH * 1.2, laneH * 1.2);
     ctx.globalAlpha = 1;
     // Runner emoji, flipped to run left-to-right
     ctx.save();
     ctx.translate(x, cy + bob);
     ctx.scale(-1, 1);
-    ctx.font = `${laneH * 0.72}px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`;
+    ctx.font = `${laneH * 0.72}px ${EMOJI_FONT}`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText("🏃", 0, 0);
     ctx.restore();
     // Label: player color, distance / speed / time
-    ctx.font = `700 ${Math.round(laneH * 0.26)}px system-ui, sans-serif`;
+    ctx.font = `700 ${Math.round(laneH * 0.26)}px ${FONT}`;
     ctx.textBaseline = "middle";
     ctx.fillStyle = r.color;
     ctx.textAlign = "left";
@@ -291,11 +336,15 @@ function drawKneeMeter(r) {
   if (!t) return;
   const x = t.cx, y = t.hy + t.len * 2.0;
   const w = t.len * 0.9;
-  ctx.fillStyle = "rgba(0,0,0,.5)";
-  ctx.fillRect(x - w, y, w * 2, 10);
+  ctx.fillStyle = "rgba(4,6,14,.6)";
+  ctx.beginPath();
+  ctx.roundRect(x - w, y, w * 2, 10, 5);
+  ctx.fill();
   const k = Math.max(-1, Math.min(1, r.diff / (LIFT * 2)));
   ctx.fillStyle = Math.abs(r.diff) > LIFT ? "#4ade80" : "#facc15";
-  ctx.fillRect(x, y, w * k, 10);
+  ctx.beginPath();
+  ctx.roundRect(Math.min(x, x + w * k), y, Math.abs(w * k), 10, 5);
+  ctx.fill();
   ctx.fillStyle = "#fff";
   ctx.fillRect(x - w * 0.5 - 1, y - 3, 2, 16);
   ctx.fillRect(x + w * 0.5 - 1, y - 3, 2, 16);
@@ -328,6 +377,8 @@ export const raceGame = {
   id: "race",
   title: "מרוץ",
   icon: "🏃",
+  accent: "#4ade80",
+  best: () => { const b = loadRecords()[0]; return b ? `🏆 ${fmt(b.ms)}` : ""; },
   players: "שחקן אחד או שניים",
   desc: "רצים במקום! ככל שמרימים ברכיים מהר יותר, הרץ על המסלול מהיר יותר. 25, 50 או 100 מטר, לבד נגד השעון או תחרות של שניים.",
   records: { label: "🏆 שיאי מרוץ", title: "🏆 שיאי מרוץ", render: recordsScreen },
@@ -375,6 +426,10 @@ export const raceGame = {
         r.dist = DIST;
         r.finish = now - g.t0;
         sfx.good();
+        const tb = trackBox();
+        const i = g.runners.indexOf(r);
+        const y = tb.top + tb.laneH * (i + 0.5);
+        fx.burst(tb.finish, y, [r.color, "#fff", "#facc15"], 26, { speed: 0.5, size: 6 });
       }
     }
 

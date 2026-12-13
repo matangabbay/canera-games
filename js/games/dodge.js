@@ -9,6 +9,7 @@ import {
   DEMO, view, ctx, bodies, poseStamp, torso, demo, fakeBody, drawSkeleton, bigText, sfx, banner, hud, showOver,
 } from "../core.js";
 import { createGate } from "./gate.js";
+import { fx } from "../fx.js";
 
 const gate = createGate();
 
@@ -132,15 +133,34 @@ function judge(it) {
   return win.some((s) => s.xs.length && s.xs.every((x) => x < it.rect.x0 || x > it.rect.x1));
 }
 
+// Where an object hits, on the screen.
+function impactPoint(it, p) {
+  const r = it.rect;
+  if (it.kind === "side") return { x: (r.x0 + r.x1) / 2, y: it.ballY };
+  // Hurdles and beams span the whole width: the hit is where the player is.
+  return { x: p ? p.t.cx : (r.x0 + r.x1) / 2, y: (r.y0 + r.y1) / 2 };
+}
+
 function resolve(it, now) {
   it.done = true;
   it.ok = judge(it);
+  const hit = impactPoint(it, me(now));
+  const color = `rgb(${KINDS[it.kind].rgb.join(",")})`;
   if (it.ok) {
     g.score++;
     sfx.good();
+    sfx.whoosh();
+    const p = me(now);
+    const x = p ? p.t.cx : view.W / 2, y = p ? p.t.sy - p.t.len * 0.8 : view.H * 0.3;
+    fx.text("+1", x, y, "#4ade80", 0.1);
+    fx.ring(x, p ? p.t.sy : y, "#4ade80", 20, Math.min(view.W, view.H) * 0.3, 500);
   } else {
     g.lives--;
-    g.flashUntil = now + 350;
+    fx.shake(20, 450);
+    fx.flash("239,68,68", 0.45, 380);
+    fx.sparks(hit.x, hit.y, [color, "#fde68a", "#fff"], 26, { speed: 1.1 });
+    fx.burst(hit.x, hit.y, color, 14, { speed: 0.6, size: 8 });
+    sfx.bang();
     sfx.bad();
     banner(["אאוץ'! 💥", "נפגעת! 💥", "בום! 💥"][Math.floor(Math.random() * 3)], "bad");
     g.msgUntil = now + 900;
@@ -159,7 +179,9 @@ function finish() {
     g.best = g.score;
     localStorage.setItem("best-dodge", String(g.best));
   }
-  showOver("המשחק נגמר", `${g.score} התחמקויות`, `השיא שלך: ${g.best}`);
+  const record = g.score > 0 && g.score > g.prevBest;
+  if (record) { fx.confetti(); sfx.record(); }
+  showOver(record ? "🏆 שיא חדש!" : "המשחק נגמר", `${g.score} התחמקויות`, `השיא שלך: ${g.best}`, null, { win: record });
 }
 
 // ---------- Drawing ----------
@@ -183,6 +205,33 @@ function poly(pts, fill) {
 }
 
 const floorY = () => (g.stand ? Math.min(view.H, g.stand.hip + 1.7 * g.stand.len) : view.H * 0.95);
+
+// Speed lines flying from the screen edges into the scene, like the objects:
+// a sense of motion toward the player. Faster as the game speeds up.
+function drawStreaks(now) {
+  const { W, H } = view;
+  const v = vp();
+  const reach = Math.hypot(W, H) * 0.6;
+  while (g.streaks.length < 26) {
+    g.streaks.push({ a: Math.random() * Math.PI * 2, t0: now - Math.random() * 900, dur: 700 + Math.random() * 500 });
+  }
+  const speed = 1 + Math.min(1, g.score / 25);
+  ctx.save();
+  ctx.lineCap = "round";
+  for (const st of g.streaks) {
+    const k = ((now - st.t0) * speed) / st.dur;
+    if (k >= 1) { st.t0 = now; st.a = Math.random() * Math.PI * 2; continue; }
+    // From far out (k=0) toward the vanishing point (k=1), shrinking as it goes.
+    const r1 = reach * (1 - k) ** 1.6, r0 = reach * (1 - Math.min(1, k + 0.12)) ** 1.6;
+    ctx.strokeStyle = `rgba(255,255,255,${0.16 * Math.sin(k * Math.PI)})`;
+    ctx.lineWidth = 3 * (1 - k) + 1;
+    ctx.beginPath();
+    ctx.moveTo(v.x + Math.cos(st.a) * r1, v.y + Math.sin(st.a) * r1);
+    ctx.lineTo(v.x + Math.cos(st.a) * r0, v.y + Math.sin(st.a) * r0);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
 
 // A still floor grid in perspective, for a sense of depth.
 function drawFloor() {
@@ -317,9 +366,6 @@ function drawItem(it, now) {
     const y = Math.min(view.H * 0.85, Math.max(view.H * 0.18, p.y));
     bigText(KINDS[it.kind].label, x, y, 0.075 + 0.01 * Math.sin(now / 80));
   }
-  if (it.done && it.ok && d < PLAYER_D + 1) {
-    bigText("+1", view.W / 2, view.H * 0.35 - (d - PLAYER_D) * 80, 0.09, "#4ade80");
-  }
 }
 
 // ---------- Demo controls: arrows move, Down = duck, Up/Space = jump ----------
@@ -347,13 +393,15 @@ export const dodgeGame = {
   id: "dodge",
   title: "התחמקות",
   icon: "☄️",
+  accent: "#fb923c",
+  best: () => (g.best ? `🏆 ${g.best}` : ""),
   players: "שחקן אחד",
   desc: "חפצים עפים אליכם מהמסך. קפצו מעל מחסום נמוך, התכופפו מתחת לקורה, וזוזו הצידה מכדור שמכוון אליכם.",
 
   start(now) {
     Object.assign(g, {
       state: "calibrate", score: 0, lives: START_LIVES, items: [], samples: [], stand: null,
-      lastImpact: 0, flashUntil: 0, msgUntil: 0, recent: [],
+      lastImpact: 0, flashUntil: 0, msgUntil: 0, recent: [], prevBest: g.best, streaks: [],
     });
     demo.bodies = demoBodies;
     gate.reset();
@@ -394,24 +442,20 @@ export const dodgeGame = {
     const { W, H } = view;
     if (g.state === "calibrate") {
       const p = me(now);
-      if (p) drawSkeleton(p.b, "rgba(255,255,255,.7)", 5);
+      if (p) drawSkeleton(p.b, "#7dd3fc", 5);
       gate.draw(now);
       return;
     }
 
+    drawStreaks(now);
     drawFloor();
     // Far to near: objects that already flew past the player (behind them),
     // then the player, then objects still on their way (in front of them).
     const sorted = [...g.items].sort((a, b) => depthOf(b, now) - depthOf(a, now));
     for (const it of sorted) if (depthOf(it, now) > PLAYER_D) drawItem(it, now);
     const p = me(now);
-    if (p) drawSkeleton(p.b, "rgba(255,255,255,.75)", 5);
+    if (p) drawSkeleton(p.b, "#7dd3fc", 5);
     for (const it of sorted) if (depthOf(it, now) <= PLAYER_D) drawItem(it, now);
-
-    if (now < g.flashUntil) {
-      ctx.fillStyle = `rgba(239,68,68,${0.45 * ((g.flashUntil - now) / 350)})`;
-      ctx.fillRect(0, 0, W, H);
-    }
   },
 };
 
