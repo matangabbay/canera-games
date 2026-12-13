@@ -50,16 +50,27 @@
             <p class="tagline">הגוף שלכם הוא השלט</p>
           </div>
         </header>
-        <div class="choice" role="group" aria-label="בחירת מצלמה">
-          <button class="seg" data-facing="user">🤳 קדמית</button>
-          <button class="seg" data-facing="environment">📷 אחורית</button>
+        <div class="toggles">
+          <div class="choice mode" role="group" aria-label="איך משחקים">
+            <button class="seg" data-mode="camera">📷 מצלמה</button>
+            <button class="seg" data-mode="touch">👆 מגע</button>
+          </div>
+          <div class="choice cam-only" role="group" aria-label="בחירת מצלמה">
+            <button class="seg" data-facing="user">🤳 קדמית</button>
+            <button class="seg" data-facing="environment">אחורית</button>
+          </div>
         </div>
       </div>
-      <ul class="tips">
+      <ul class="tips cam-only">
         <li>📱 טלפון לרוחב</li>
         <li>📏 2–3 מטר מכם</li>
         <li>🧍 כל הגוף בתמונה</li>
         <li>📺 שיקוף לטלוויזיה</li>
+      </ul>
+      <ul class="tips touch-only">
+        <li>👆 משחקים עם האצבע על המסך</li>
+        <li>📱 עדיף לרוחב</li>
+        <li>🏆 שיאים נפרדים למצב מגע</li>
       </ul>
       <div id="game-list"></div>
       <div id="menu-extra"></div>

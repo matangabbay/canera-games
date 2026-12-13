@@ -1,11 +1,15 @@
 // Shared game start: wait until the player is seen, then for a start sign,
 // then count down 3-2-1. Used by the single-player games and the race.
 //
+// Touch mode: a tap on the screen starts the countdown.
+//
 // Two start signs work: a thumbs-up 👍, or both hands raised above the head 🙌.
 // Raised hands are found by the body tracking, so they work from any
 // distance and even before the hand model has loaded.
 
-import { DEMO, view, ctx, demo, bodies, torso, loadGesture, thumbsUp, banner, sfx, bigText } from "../core.js";
+import {
+  DEMO, view, ctx, demo, bodies, torso, loadGesture, thumbsUp, banner, sfx, bigText, input, tapsSince,
+} from "../core.js";
 import { fx } from "../fx.js";
 
 const THUMB_CHECK_MS = 120;  // how often to look for a thumbs-up
@@ -35,13 +39,13 @@ function handsUp(now) {
 }
 
 export function createGate() {
-  const s = { state: "body", thumbAt: 0, hits: 0, countFrom: 0, lastTick: 0, upSince: null, up: null };
+  const s = { state: "body", thumbAt: 0, hits: 0, countFrom: 0, lastTick: 0, upSince: null, up: null, resetAt: 0 };
 
   function startCountdown(now) {
     s.state = "countdown";
     s.countFrom = now;
     s.lastTick = Math.ceil(COUNTDOWN_MS / 1000);
-    banner("מתחילים! הורידו ידיים ✋", "good");
+    banner(input.touch ? "מתחילים! 🚀" : "מתחילים! הורידו ידיים ✋", "good");
     sfx.good();
     fx.ring(view.W / 2, view.H * 0.42, "#facc15", 20, Math.min(view.W, view.H) * 0.4, 600, 8);
   }
@@ -50,9 +54,9 @@ export function createGate() {
     get counting() { return s.state === "countdown"; },
 
     reset() {
-      Object.assign(s, { state: "body", hits: 0, upSince: null, up: null });
+      Object.assign(s, { state: "body", hits: 0, upSince: null, up: null, resetAt: performance.now() });
       demo.thumbsUp = () => keys.has("u");
-      if (gesture !== "ready") {
+      if (gesture !== "ready" && !input.touch) {
         gesture = "loading";
         loadGesture().then(
           () => { gesture = "ready"; },
@@ -76,6 +80,12 @@ export function createGate() {
         return false;
       }
       if (s.state === "done") return false;
+
+      if (input.touch) {
+        banner("👆 געו במסך כדי להתחיל");
+        if (tapsSince(s.resetAt).length) startCountdown(now);
+        return false;
+      }
 
       if (!bodySeen) {
         s.hits = 0;

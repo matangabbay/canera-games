@@ -4,9 +4,16 @@
 //
 // Jump and duck are measured against the player's normal standing pose, which
 // is learned during the countdown and slowly re-learned while playing.
+//
+// Touch mode: you fly a glowing orb by dragging a finger anywhere on the
+// screen (it moves with the finger's motion, so the finger never hides it).
+// Every object is aimed at the orb: a band from below, a band from above, a
+// wall from the side or a ball. Be out of its outline when it arrives.
+// Faster and more often than the camera version.
 
 import {
   DEMO, view, ctx, bodies, poseStamp, torso, demo, fakeBody, drawSkeleton, bigText, sfx, banner, hud, showOver,
+  input, pointer, pointerDelta, recordKey,
 } from "../core.js";
 import { createGate } from "./gate.js";
 import { fx } from "../fx.js";
@@ -37,13 +44,94 @@ const KINDS = {
   jump: { rgb: [251, 146, 60], label: "⬆ קפצו!" },  // low hurdle
   duck: { rgb: [168, 85, 247], label: "⬇ התכופפו!" }, // beam at head height
   side: { rgb: [239, 68, 68], label: "⬅ זוזו ➡" },   // big ball aimed at the player
+  wall: { rgb: [56, 189, 248], label: "" },           // touch mode: a wall from one side
 };
+// Touch mode labels
+const TOUCH_LABEL = { jump: "⬆ למעלה!", duck: "⬇ למטה!", side: "💨 זוזו!" };
+const labelOf = (it) => (input.touch ? (it.kind === "wall" ? (it.fromLeft ? "➡ ימינה!" : "⬅ שמאלה!") : TOUCH_LABEL[it.kind]) : KINDS[it.kind].label);
+const DRAG = 1.4; // touch mode: the orb moves this much faster than the finger
 
 const g = {
   state: "calibrate", score: 0, lives: START_LIVES, items: [], samples: [], stand: null,
   nextSpawn: 0, lastImpact: 0, lastStamp: -1, flashUntil: 0, msgUntil: 0, endAt: 0,
-  recent: [], best: Number(localStorage.getItem("best-dodge")) || 0,
+  recent: [], best: 0, ship: { x: 0, y: 0 },
 };
+const loadBest = () => Number(localStorage.getItem(recordKey("best-dodge"))) || 0;
+const shipR = () => Math.min(view.W, view.H) * 0.035;
+
+// ---------- Touch mode ----------
+
+function moveShip() {
+  const d = pointerDelta();
+  const r = shipR();
+  g.ship.x = Math.min(view.W - r, Math.max(r, g.ship.x + d.x * DRAG));
+  g.ship.y = Math.min(view.H - r, Math.max(r + 50, g.ship.y + d.y * DRAG));
+}
+
+// An object aimed at the orb, leaving room to escape.
+function spawnTouch(now) {
+  const { W, H } = view;
+  const { x, y } = g.ship;
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const kinds = ["side"];
+  if (y > H * 0.4) kinds.push("jump");
+  if (y < H * 0.62) kinds.push("duck");
+  kinds.push("wall");
+  const [a, b] = g.recent.slice(-2);
+  const options = a && a === b && kinds.length > 1 ? kinds.filter((k) => k !== a) : kinds;
+  const kind = options[Math.floor(Math.random() * options.length)];
+  g.recent.push(kind);
+
+  const grow = Math.min(1, g.score / 40); // objects get bigger
+  let rect, ballY = y, fromLeft = false;
+  if (kind === "jump") rect = { x0: 0, x1: W, y0: Math.max(H * 0.32, y - rnd(0.08, 0.2 + 0.08 * grow) * H), y1: H };
+  else if (kind === "duck") rect = { x0: 0, x1: W, y0: 0, y1: Math.min(H * 0.68, y + rnd(0.08, 0.2 + 0.08 * grow) * H) };
+  else if (kind === "wall") {
+    fromLeft = x < W / 2 ? true : x > W / 2 ? false : Math.random() < 0.5;
+    const edge = fromLeft ? Math.min(W * 0.7, x + rnd(0.06, 0.16 + 0.1 * grow) * W) : Math.max(W * 0.3, x - rnd(0.06, 0.16 + 0.1 * grow) * W);
+    rect = fromLeft ? { x0: 0, x1: edge, y0: 0, y1: H } : { x0: edge, x1: W, y0: 0, y1: H };
+  } else {
+    const R = Math.min(W, H) * (0.13 + 0.06 * grow);
+    rect = { x0: x - R, x1: x + R, y0: y - R, y1: y + R };
+  }
+  const travel = Math.max(1100, 2400 - g.score * 45);
+  const impact = Math.max(now + travel, g.lastImpact + Math.max(450, 900 - g.score * 15));
+  g.lastImpact = impact;
+  g.items.push({ kind, rect, ballY, fromLeft, spawnT: impact - travel, impactT: impact, done: false, ok: null, floor: H });
+  g.nextSpawn = now + Math.max(520, 1500 - g.score * 35);
+}
+
+// Touch mode: hit if the orb's middle is inside the object's outline.
+function judgeTouch(it) {
+  const { x, y } = g.ship, m = shipR() * 0.3;
+  const r = it.rect;
+  if (it.kind === "side") return Math.hypot(x - (r.x0 + r.x1) / 2, y - it.ballY) > (r.x1 - r.x0) / 2 + m;
+  return x < r.x0 - m || x > r.x1 + m || y < r.y0 - m || y > r.y1 + m;
+}
+
+function drawShip(now) {
+  const { x, y } = g.ship, r = shipR();
+  ctx.save();
+  const glow = ctx.createRadialGradient(x, y, 0, x, y, r * 3);
+  glow.addColorStop(0, "rgba(125,211,252,.55)");
+  glow.addColorStop(1, "rgba(125,211,252,0)");
+  ctx.fillStyle = glow;
+  ctx.fillRect(x - r * 3, y - r * 3, r * 6, r * 6);
+  const body = ctx.createRadialGradient(x - r * 0.3, y - r * 0.3, r * 0.1, x, y, r);
+  body.addColorStop(0, "#ffffff");
+  body.addColorStop(0.5, "#7dd3fc");
+  body.addColorStop(1, "#0284c7");
+  ctx.fillStyle = body;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(255,255,255,.8)";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(x, y, r * (1.35 + 0.08 * Math.sin(now / 120)), 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+}
 
 // ---------- Player measurement ----------
 
@@ -143,17 +231,18 @@ function impactPoint(it, p) {
 
 function resolve(it, now) {
   it.done = true;
-  it.ok = judge(it);
-  const hit = impactPoint(it, me(now));
+  it.ok = input.touch ? judgeTouch(it) : judge(it);
+  const hit = input.touch ? { ...g.ship } : impactPoint(it, me(now));
   const color = `rgb(${KINDS[it.kind].rgb.join(",")})`;
   if (it.ok) {
     g.score++;
     sfx.good();
     sfx.whoosh();
-    const p = me(now);
-    const x = p ? p.t.cx : view.W / 2, y = p ? p.t.sy - p.t.len * 0.8 : view.H * 0.3;
-    fx.text("+1", x, y, "#4ade80", 0.1);
-    fx.ring(x, p ? p.t.sy : y, "#4ade80", 20, Math.min(view.W, view.H) * 0.3, 500);
+    const p = input.touch ? null : me(now);
+    let x = p ? p.t.cx : view.W / 2, y = p ? p.t.sy - p.t.len * 0.8 : view.H * 0.3;
+    if (input.touch) { x = g.ship.x; y = g.ship.y - shipR() * 2.5; }
+    fx.text("+1", x, y, "#4ade80", input.touch ? 0.07 : 0.1);
+    fx.ring(x, p ? p.t.sy : input.touch ? g.ship.y : y, "#4ade80", 20, Math.min(view.W, view.H) * (input.touch ? 0.15 : 0.3), 500);
   } else {
     g.lives--;
     fx.shake(20, 450);
@@ -177,7 +266,7 @@ function finish() {
   g.state = "over";
   if (g.score > g.best) {
     g.best = g.score;
-    localStorage.setItem("best-dodge", String(g.best));
+    localStorage.setItem(recordKey("best-dodge"), String(g.best));
   }
   const record = g.score > 0 && g.score > g.prevBest;
   if (record) { fx.confetti(); sfx.record(); }
@@ -364,7 +453,7 @@ function drawItem(it, now) {
     const p = project((r.x0 + r.x1) / 2, cy, d);
     const x = Math.min(view.W * 0.85, Math.max(view.W * 0.15, p.x));
     const y = Math.min(view.H * 0.85, Math.max(view.H * 0.18, p.y));
-    bigText(KINDS[it.kind].label, x, y, 0.075 + 0.01 * Math.sin(now / 80));
+    bigText(labelOf(it), x, y, 0.075 + 0.01 * Math.sin(now / 80));
   }
 }
 
@@ -394,30 +483,39 @@ export const dodgeGame = {
   title: "התחמקות",
   icon: "☄️",
   accent: "#fb923c",
-  best: () => (g.best ? `🏆 ${g.best}` : ""),
+  best: () => { const b = loadBest(); return b ? `🏆 ${b}` : ""; },
+  touch: {
+    players: "שחקן אחד · מגע",
+    desc: "גררו את האצבע על המסך כדי להזיז כדור זוהר. חפצים עפים אליו מכל כיוון: צאו מהקו המקווקו לפני שהם מגיעים!",
+  },
   players: "שחקן אחד",
   desc: "חפצים עפים אליכם מהמסך. קפצו מעל מחסום נמוך, התכופפו מתחת לקורה, וזוזו הצידה מכדור שמכוון אליכם.",
 
   start(now) {
     Object.assign(g, {
       state: "calibrate", score: 0, lives: START_LIVES, items: [], samples: [], stand: null,
-      lastImpact: 0, flashUntil: 0, msgUntil: 0, recent: [], prevBest: g.best, streaks: [],
+      lastImpact: 0, flashUntil: 0, msgUntil: 0, recent: [], streaks: [],
     });
+    g.best = loadBest();
+    g.prevBest = g.best;
+    g.ship = { x: view.W / 2, y: view.H * 0.6 };
+    pointerDelta();
     demo.bodies = demoBodies;
     gate.reset();
     updateHud();
   },
 
   update(now) {
-    const p = me(now);
+    const p = input.touch ? null : me(now);
     const stamp = poseStamp();
-    if (p && stamp !== g.lastStamp) {
+    if (input.touch) moveShip();
+    else if (p && stamp !== g.lastStamp) {
       g.lastStamp = stamp;
       sample(p, stamp);
     }
 
     if (g.state === "calibrate") {
-      if (gate.update(now, !!p)) {
+      if (gate.update(now, input.touch || !!p)) {
         g.state = "play";
         g.nextSpawn = now + 400;
         sfx.go();
@@ -428,10 +526,13 @@ export const dodgeGame = {
 
     if (g.msgUntil && now > g.msgUntil) { banner(""); g.msgUntil = 0; }
 
-    if (g.state === "play" && now >= g.nextSpawn && g.stand && p) spawn(now, p);
+    if (g.state === "play" && now >= g.nextSpawn) {
+      if (input.touch) spawnTouch(now);
+      else if (g.stand && p) spawn(now, p);
+    }
 
     for (const it of g.items) {
-      if (!it.done && now > it.impactT + WINDOW[it.kind][1]) resolve(it, now);
+      if (!it.done && now > it.impactT + (input.touch ? 0 : WINDOW[it.kind][1])) resolve(it, now);
     }
     g.items = g.items.filter((it) => depthOf(it, now) < END_D);
 
@@ -443,6 +544,10 @@ export const dodgeGame = {
     if (g.state === "calibrate") {
       const p = me(now);
       if (p) drawSkeleton(p.b, "#7dd3fc", 5);
+      if (input.touch) {
+        drawShip(now);
+        bigText("👆 גררו את האצבע כדי לזוז", view.W / 2, view.H * 0.2, 0.06);
+      }
       gate.draw(now);
       return;
     }
@@ -455,6 +560,7 @@ export const dodgeGame = {
     for (const it of sorted) if (depthOf(it, now) > PLAYER_D) drawItem(it, now);
     const p = me(now);
     if (p) drawSkeleton(p.b, "#7dd3fc", 5);
+    if (input.touch) drawShip(now);
     for (const it of sorted) if (depthOf(it, now) <= PLAYER_D) drawItem(it, now);
   },
 };

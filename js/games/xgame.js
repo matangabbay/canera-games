@@ -1,8 +1,13 @@
 // "צא מהאיקס": square X tiles appear scattered on the screen. When the
 // countdown ends, no body point may be inside an X tile.
+//
+// Touch mode: a finer grid and short rounds. The finger (or where it last
+// was) must be on a free tile when time runs out. Fewer free tiles and less
+// time every round.
 
 import {
   DEMO, view, ctx, bodies, demo, fakeBody, dot, drawSkeleton, bigText, timeBar, sfx, banner, hud, showOver, shuffle,
+  input, pointer, recordKey,
 } from "../core.js";
 import { createGate } from "./gate.js";
 import { fx } from "../fx.js";
@@ -18,11 +23,18 @@ const g = {
   state: "calibrate", score: 0, lives: START_LIVES, round: 0,
   cols: 6, rows: 4, xs: new Set(), duck: false,
   roundStart: 0, roundDur: 5000, lastTick: 0, resultUntil: 0, order: new Map(), resultAt: 0, good: false,
-  best: Number(localStorage.getItem("best")) || 0,
+  best: 0,
 };
+const loadBest = () => Number(localStorage.getItem(recordKey("best"))) || 0;
+
+// Touch mode: the finger's point (the middle of the screen before the first touch).
+function fingerPoint() {
+  return pointer.seen ? { x: pointer.x, y: pointer.y, head: true } : { x: view.W / 2, y: view.H / 2, head: true };
+}
 
 // All visible body points of everyone in the picture, inside the screen.
 function points(now) {
+  if (input.touch) return [fingerPoint()];
   const { W, H } = view;
   const pts = [];
   for (const b of bodies(now)) {
@@ -77,9 +89,40 @@ function scatterPattern(pts) {
   return xs;
 }
 
+// Touch mode: X everywhere except a few free tiles, never next to the finger.
+function touchPattern(p) {
+  const total = g.cols * g.rows;
+  const free = Math.max(2, Math.round(total * (0.32 - 0.022 * (g.round - 1))));
+  const pc = colOf(p), pr = rowOf(p);
+  const far = [], near = [];
+  for (let t = 0; t < total; t++) {
+    if (t < g.cols) continue; // top row: under the score and buttons, never free
+    const d = Math.max(Math.abs((t % g.cols) - pc), Math.abs(Math.floor(t / g.cols) - pr));
+    (d >= 2 ? far : near).push(t);
+  }
+  const keep = new Set(shuffle(far).slice(0, free));
+  const xs = new Set();
+  for (let t = 0; t < total; t++) if (!keep.has(t)) xs.add(t);
+  return xs;
+}
+
 function startRound(now) {
   g.round++;
   const landscape = view.W >= view.H;
+  if (input.touch) {
+    g.cols = landscape ? 8 : 5;
+    g.rows = landscape ? 5 : 8;
+    g.xs = touchPattern(fingerPoint());
+    g.duck = false;
+    g.order = new Map(shuffle([...g.xs]).map((t, i) => [t, i]));
+    g.roundDur = Math.max(900, 2600 - (g.round - 1) * 110);
+    g.roundStart = now;
+    g.lastTick = Math.ceil(g.roundDur / 1000);
+    g.state = "play";
+    banner("");
+    sfx.go();
+    return;
+  }
   g.cols = landscape ? 6 : 4;
   g.rows = landscape ? 4 : 6;
 
@@ -106,7 +149,7 @@ function endRound(now) {
   const pts = points(now);
   let msg, good = false;
   if (!pts.length) msg = "לא רואים אותך! 👀";
-  else if (pts.some(inX)) msg = "נתפסת באיקס! ❌";
+  else if (pts.some(inX)) msg = input.touch ? "על איקס! ❌" : "נתפסת באיקס! ❌";
   else { good = true; msg = ["יופי! ✅", "מעולה! 🔥", "בדיוק בזמן! ⚡"][Math.floor(Math.random() * 3)]; }
 
   if (good) {
@@ -128,14 +171,14 @@ function endRound(now) {
   updateHud();
   banner(msg, good ? "good" : "bad");
   g.state = "result";
-  g.resultUntil = now + RESULT_MS;
+  g.resultUntil = now + (input.touch ? 850 : RESULT_MS);
 }
 
 function finish() {
   g.state = "over";
   if (g.score > g.best) {
     g.best = g.score;
-    localStorage.setItem("best", String(g.best));
+    localStorage.setItem(recordKey("best"), String(g.best));
   }
   const record = g.score > 0 && g.score === g.best && g.score > g.prevBest;
   if (record) { fx.confetti(); sfx.record(); }
@@ -164,11 +207,16 @@ export const xGame = {
   title: "צא מהאיקס",
   icon: "❌",
   accent: "#fb7185",
-  best: () => (g.best ? `🏆 ${g.best}` : ""),
+  best: () => { const b = loadBest(); return b ? `🏆 ${b}` : ""; },
+  touch: {
+    players: "שחקן אחד · מגע",
+    desc: "ריבועי איקס ממלאים את המסך. הזיזו את האצבע לריבוע פנוי לפני שהזמן נגמר. בכל סיבוב פחות ריבועים פנויים ופחות זמן!",
+  },
   players: "שחקן אחד או יותר",
   desc: "ריבועים עם איקס מופיעים על המסך. הוציאו את כל הגוף מהם לפני שהזמן נגמר. לפעמים צריך להתכופף!",
 
   start(now) {
+    g.best = loadBest();
     Object.assign(g, { state: "calibrate", score: 0, lives: START_LIVES, round: 0, xs: new Set(), prevBest: g.best });
     demo.bodies = demoBodies;
     gate.reset();
@@ -211,7 +259,7 @@ export const xGame = {
 
       for (const t of g.xs) {
         const c = t % g.cols, r = Math.floor(t / g.cols);
-        const age = now - g.roundStart - (g.order.get(t) || 0) * 28;
+        const age = now - g.roundStart - (g.order.get(t) || 0) * (input.touch ? 6 : 28);
         if (age < 0) continue;
         const k = Math.min(1, age / 260);
         // ease-out-back: a little overshoot
@@ -255,10 +303,30 @@ export const xGame = {
       }
     }
 
-    for (const b of bodies(now)) drawSkeleton(b, "rgba(255,255,255,.55)", 4);
-    for (const p of pts) {
+    if (input.touch) {
+      // The finger's marker: a glowing ring, red over an X.
+      const p = pts[0];
       const bad = playing && inX(p);
-      dot(p, bad ? 11 : 8, bad ? "#ef4444" : "#ffffff");
+      const c = bad ? "#fb7185" : "#4ade80";
+      const r = Math.min(view.W, view.H) * 0.045;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, r * 1.7, 0, Math.PI * 2);
+      ctx.fillStyle = bad ? "rgba(251,113,133,.25)" : "rgba(74,222,128,.22)";
+      ctx.fill();
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = c;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+      dot(p, r * 0.35, c);
+    } else {
+      for (const b of bodies(now)) drawSkeleton(b, "rgba(255,255,255,.55)", 4);
+      for (const p of pts) {
+        const bad = playing && inX(p);
+        dot(p, bad ? 11 : 8, bad ? "#ef4444" : "#ffffff");
+      }
     }
 
     if (g.state === "calibrate") gate.draw(now);
@@ -268,9 +336,16 @@ export const xGame = {
       timeBar(left / g.roundDur);
       // Each second pops in; the last two are red.
       const sec = Math.ceil(left / 1000);
-      const ph = 1 - ((left / 1000) % 1 || 1);
-      const pop = ph < 0.15 ? 0.7 + 0.5 * (ph / 0.15) : 1.2 - 0.2 * Math.min(1, (ph - 0.15) / 0.3);
-      bigText(String(sec), view.W / 2, view.H * 0.16, 0.18 * pop, sec <= 2 ? "#fb7185" : "#fff");
+      if (input.touch) {
+        // Short rounds: tenths of a second, small, out of the way.
+        bigText((left / 1000).toFixed(1), view.W / 2, view.H * 0.1, 0.09, left < 1000 ? "#fb7185" : "#fff");
+      } else {
+        const ph = 1 - ((left / 1000) % 1 || 1);
+        const pop = ph < 0.15 ? 0.7 + 0.5 * (ph / 0.15) : 1.2 - 0.2 * Math.min(1, (ph - 0.15) / 0.3);
+        bigText(String(sec), view.W / 2, view.H * 0.16, 0.18 * pop, sec <= 2 ? "#fb7185" : "#fff");
+      }
     }
   },
 };
+
+if (DEMO) window.__x = g; // test hook

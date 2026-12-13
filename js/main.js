@@ -1,7 +1,8 @@
 // Menu, game selection and the main loop.
 
 import {
-  DEMO, $, ctx, view, camera, startCamera, loadModel, errorText, detect, drawCamera, initAudio, banner,
+  DEMO, $, ctx, view, camera, startCamera, stopCamera, loadModel, errorText, detect, drawCamera, initAudio, banner,
+  input, setTouchMode, resetPointer,
 } from "./core.js";
 import { fx } from "./fx.js";
 import { xGame } from "./games/xgame.js";
@@ -13,7 +14,7 @@ import { raceGame } from "./games/race.js";
 const GAMES = [xGame, dodgeGame, swordGame, raceGame, duelGame];
 
 // Shown at the bottom of the menu, to see which version is running.
-const VERSION = "2026-12-13 · 10";
+const VERSION = "2026-12-13 · 11";
 
 const ui = {
   records: $("records"), recordsTitle: $("records-title"), recordsBody: $("records-body"),
@@ -30,7 +31,7 @@ let wakeLock = null;
 
 function frame(now) {
   if (current) {
-    detect(now);
+    if (!input.touch) detect(now);
     current.update(now);
   }
   const shake = fx.offset(now);
@@ -54,7 +55,8 @@ function renderMenu() {
   ui.list.replaceChildren(
     ...GAMES.map((game, i) => {
       const b = document.createElement("button");
-      b.className = "game-card";
+      const off = input.touch && !game.touch; // no touch version
+      b.className = "game-card" + (off ? " unavailable" : "");
       b.style.setProperty("--accent", game.accent || "#f87171");
       b.style.setProperty("--i", i);
       b.innerHTML = `
@@ -67,10 +69,14 @@ function renderMenu() {
         <span class="game-best"></span>`;
       b.querySelector(".game-icon").textContent = game.icon;
       b.querySelector(".game-title").textContent = game.title;
-      b.querySelector(".game-players").textContent = game.players;
-      b.querySelector(".game-desc").textContent = game.desc;
-      b.querySelector(".game-best").textContent = game.best?.() || "";
-      b.addEventListener("click", () => (game.options ? showOptions(game, b) : play(game, b)));
+      const t = input.touch && game.touch;
+      b.querySelector(".game-players").textContent = off ? "📷 רק במצב מצלמה" : t ? game.touch.players : game.players;
+      b.querySelector(".game-desc").textContent = t ? game.touch.desc : game.desc;
+      b.querySelector(".game-best").textContent = off ? "" : game.best?.() || "";
+      b.addEventListener("click", () => {
+        if (off) return;
+        if (game.options) showOptions(game, b); else play(game, b);
+      });
       return b;
     }),
   );
@@ -110,7 +116,7 @@ function renderMenuExtras() {
       b.className = "small";
       b.textContent = game.records.label;
       b.addEventListener("click", () => {
-        ui.recordsTitle.textContent = game.records.title;
+        ui.recordsTitle.textContent = game.records.title + (input.touch ? " · 👆 מגע" : "");
         ui.recordsBody.replaceChildren(game.records.render());
         ui.records.hidden = false;
       });
@@ -123,10 +129,21 @@ $("btn-records-close").addEventListener("click", () => { ui.records.hidden = tru
 function setFacing(f) {
   camera.facing = f;
   localStorage.setItem("facing", f);
-  document.querySelectorAll(".seg").forEach((b) => b.classList.toggle("active", b.dataset.facing === f));
+  document.querySelectorAll(".seg[data-facing]").forEach((b) => b.classList.toggle("active", b.dataset.facing === f));
 }
-document.querySelectorAll(".seg").forEach((b) => b.addEventListener("click", () => setFacing(b.dataset.facing)));
+document.querySelectorAll(".seg[data-facing]").forEach((b) => b.addEventListener("click", () => setFacing(b.dataset.facing)));
 setFacing(camera.facing);
+
+// Camera or touch mode
+function setMode(touch) {
+  setTouchMode(touch);
+  document.body.classList.toggle("touch-mode", touch);
+  document.querySelectorAll(".seg[data-mode]").forEach((b) => b.classList.toggle("active", (b.dataset.mode === "touch") === touch));
+  if (touch) stopCamera();
+  ui.error.hidden = true;
+  renderMenu();
+}
+document.querySelectorAll(".seg[data-mode]").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode === "touch")));
 
 function showMenu() {
   current = null;
@@ -153,7 +170,9 @@ async function play(game, card) {
   card.classList.add("loading");
   try {
     initAudio();
-    if (!camera.stream) await Promise.all([startCamera(), loadModel()]);
+    if (!input.touch && !camera.stream) await Promise.all([startCamera(), loadModel()]);
+    resetPointer();
+    ui.flip.hidden = input.touch;
     requestWakeLock();
     ui.menu.hidden = true;
     ui.hud.hidden = false;
@@ -171,7 +190,7 @@ async function play(game, card) {
 }
 
 // Camera choice changed in the menu: restart the camera next time a game starts.
-document.querySelectorAll(".seg").forEach((b) =>
+document.querySelectorAll(".seg[data-facing]").forEach((b) =>
   b.addEventListener("click", () => {
     if (camera.stream) { camera.stream.getTracks().forEach((t) => t.stop()); camera.stream = null; }
   }),
@@ -181,6 +200,7 @@ ui.again.addEventListener("click", () => {
   ui.over.hidden = true;
   ui.hud.hidden = false;
   fx.reset();
+  resetPointer();
   current.start(performance.now());
 });
 ui.toMenu.addEventListener("click", showMenu);
@@ -255,4 +275,5 @@ $("version").textContent = `גרסה ${VERSION}`;
 document.fonts?.load?.("800 20px Rubik").catch(() => {});
 
 renderMenuExtras();
+setMode(input.touch);
 showMenu();

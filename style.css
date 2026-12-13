@@ -34,6 +34,8 @@ button { font-family: inherit; -webkit-tap-highlight-color: transparent; }
 #video { display: none; }
 
 #stage {
+  touch-action: none; /* touch mode: no scrolling or zooming while playing */
+  -webkit-touch-callout: none;
   position: fixed;
   inset: 0;
   width: 100vw;
@@ -69,6 +71,7 @@ button { font-family: inherit; -webkit-tap-highlight-color: transparent; }
   letter-spacing: .5px;
 }
 .pill:empty { display: none; }
+.pill { pointer-events: none; } /* touch mode: a finger over the score still plays */
 .pill.bump { animation: bump .45s cubic-bezier(.3, 1.6, .5, 1); }
 @keyframes bump {
   0% { transform: scale(1); }
@@ -89,11 +92,13 @@ button { font-family: inherit; -webkit-tap-highlight-color: transparent; }
   cursor: pointer;
   transition: transform .15s, background .15s;
 }
+.icon-btn[hidden] { display: none; }
 .icon-btn:active { transform: scale(.9); background: rgba(255, 255, 255, .15); }
 .icon-btn svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
 
 /* ---------- Center banner ---------- */
 #banner {
+  pointer-events: none; /* taps go through to the game (touch mode) */
   position: fixed;
   left: 50%;
   bottom: max(7%, env(safe-area-inset-bottom));
@@ -190,6 +195,11 @@ h1 {
 h2 { margin: 0 0 10px; font-size: 30px; font-weight: 800; }
 
 /* ---------- Menu ---------- */
+body.touch-mode .cam-only, body:not(.touch-mode) .touch-only { display: none !important; }
+.toggles { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+.choice.mode .seg.active { background: linear-gradient(90deg, rgba(255, 95, 143, .55), rgba(168, 85, 247, .55)); }
+.game-card.unavailable { opacity: .45; filter: grayscale(.7); cursor: not-allowed; }
+.game-card.unavailable:hover { transform: none; box-shadow: none; border-color: var(--line); }
 .menu-top { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
 .brand { display: flex; align-items: center; gap: 12px; text-align: right; }
 .logo { width: 52px; height: 52px; border-radius: 15px; box-shadow: 0 10px 30px -8px rgba(168, 85, 247, .8); }

@@ -2,9 +2,13 @@
 // counts as a step. The faster the steps, the faster the runner on the track.
 // One player runs against the clock; two players race each other. Finish
 // times go into a records table kept on the phone.
+//
+// Touch mode: tap the screen as fast as you can; every tap is a step. One
+// runner against the clock, with its own records table.
 
 import {
   DEMO, view, ctx, bodies, poseStamp, torso, demo, fakeBody, drawSkeleton, bigText, FONT, EMOJI_FONT, sfx, banner, hud, showOver,
+  input, tapsSince, recordKey,
 } from "../core.js";
 import { createGate } from "./gate.js";
 import { fx } from "../fx.js";
@@ -19,11 +23,12 @@ const LEVELS = [
 ];
 let DIST = Number(localStorage.getItem("race-dist")) || 50; // meters
 const STRIDE = 1.5;        // meters per step
+const TAP_STRIDE = 0.75;   // touch mode: meters per tap (taps come about twice as fast as steps)
 const CADENCE_MS = 1200;   // steps are counted over this window to get the speed
 const LIFT = 0.15;         // knee higher than the other by this much (torso lengths) = a step
 const MAX_MS = 90000;      // give up after this long
 const DONE_MS = 1800;      // pause on the finish before the results
-const RECORDS_KEY = "race-records";
+const RECORDS_KEY = () => recordKey("race-records"); // separate table in touch mode
 const RECORDS_SHOWN = 10;
 
 const PLAYERS = [
@@ -40,7 +45,7 @@ const g = {
 // All records are stored together; each one says its distance (older ones
 // without a distance were 100 m races).
 function allRecords() {
-  try { return JSON.parse(localStorage.getItem(RECORDS_KEY)) || []; } catch { return []; }
+  try { return JSON.parse(localStorage.getItem(RECORDS_KEY())) || []; } catch { return []; }
 }
 function loadRecords(dist = DIST) {
   return allRecords().filter((r) => (r.dist ?? 100) === dist).sort((a, b) => a.ms - b.ms);
@@ -48,7 +53,7 @@ function loadRecords(dist = DIST) {
 function saveRecord(rec) {
   const keep = LEVELS.flatMap(({ dist }) =>
     (dist === rec.dist ? [...loadRecords(dist), rec].sort((a, b) => a.ms - b.ms) : loadRecords(dist)).slice(0, 50));
-  localStorage.setItem(RECORDS_KEY, JSON.stringify(keep));
+  localStorage.setItem(RECORDS_KEY(), JSON.stringify(keep));
   return loadRecords(rec.dist).findIndex((r) => r.id === rec.id) + 1; // place in the table
 }
 
@@ -159,14 +164,15 @@ function newRunner(i, p) {
 // ---------- Flow ----------
 
 function startRace(now) {
-  const list = visible(now);
+  const list = input.touch ? [] : visible(now);
   const n = Math.max(1, list.length);
   g.runners = list.length ? list.map((p, i) => newRunner(i, p)) : [newRunner(0, { t: { cx: view.W / 2 }, b: [] })];
   g.solo = n === 1;
   g.t0 = now;
   g.lastFrame = now;
   g.state = "race";
-  banner("רוצו! 🏃💨", "good");
+  banner(input.touch ? "👆 הקישו מהר!" : "רוצו! 🏃💨", "good");
+  g.lastTap = now;
   setTimeout(() => { if (g.state === "race") banner(""); }, 1200);
   sfx.bang();
   fx.flash("255,255,255", 0.4, 300);
@@ -217,8 +223,9 @@ function finishRace() {
 function trackBox() {
   const { W, H } = view;
   const n = Math.max(1, g.runners.length || 1);
-  const laneH = Math.min(H * 0.14, 84);
-  const top = 70, left = W * 0.05, right = W * 0.95;
+  // Touch mode: no camera picture to keep clear, so a big track in the middle.
+  const laneH = input.touch ? Math.min(H * 0.24, 130) : Math.min(H * 0.14, 84);
+  const top = input.touch ? H * 0.3 : 70, left = W * 0.05, right = W * 0.95;
   return { top, left, right, laneH, n, start: left + 60, finish: right - 50, bottom: top + laneH * n };
 }
 
@@ -379,6 +386,10 @@ export const raceGame = {
   icon: "🏃",
   accent: "#4ade80",
   best: () => { const b = loadRecords()[0]; return b ? `🏆 ${fmt(b.ms)}` : ""; },
+  touch: {
+    players: "שחקן אחד · מגע",
+    desc: "הקישו על המסך הכי מהר שאפשר: כל הקשה היא צעד. 25, 50 או 100 מטר נגד השעון, עם טבלת שיאים נפרדת.",
+  },
   players: "שחקן אחד או שניים",
   desc: "רצים במקום! ככל שמרימים ברכיים מהר יותר, הרץ על המסלול מהיר יותר. 25, 50 או 100 מטר, לבד נגד השעון או תחרות של שניים.",
   records: { label: "🏆 שיאי מרוץ", title: "🏆 שיאי מרוץ", render: recordsScreen },
@@ -414,11 +425,20 @@ export const raceGame = {
     }
     if (g.state === "over") return;
 
+    if (input.touch && g.state === "race") {
+      const r = g.runners[0];
+      for (const tap of tapsSince(g.lastTap)) {
+        if (r.finish != null) break;
+        r.steps.push(tap.t);
+        fx.ring(tap.x, tap.y, "#60a5fa", 8, Math.min(view.W, view.H) * 0.09, 300, 5);
+      }
+      g.lastTap = now;
+    }
     const dt = Math.min(0.1, (now - g.lastFrame) / 1000);
     g.lastFrame = now;
     for (const r of g.runners) {
       r.steps = r.steps.filter((t) => now - t < CADENCE_MS);
-      const target = r.finish == null ? (r.steps.length / (CADENCE_MS / 1000)) * STRIDE : 0;
+      const target = r.finish == null ? (r.steps.length / (CADENCE_MS / 1000)) * (input.touch ? TAP_STRIDE : STRIDE) : 0;
       r.v += (target - r.v) * Math.min(1, dt * 4);
       if (r.finish != null || g.state !== "race") continue;
       r.dist += r.v * dt;
@@ -466,6 +486,11 @@ export const raceGame = {
     const tb = drawTrack(now);
     const ms = g.state === "race" ? now - g.t0 : Math.max(0, ...g.runners.map((r) => r.finish ?? now - g.t0));
     bigText(fmt(Math.min(ms, MAX_MS)), W / 2, tb.bottom + 50, 0.09, "#facc15");
+    if (input.touch && g.state === "race") {
+      const r = g.runners[0];
+      const k = 1 + 0.06 * Math.sin(now / 90);
+      bigText("👆 הקישו מהר!", W / 2, Math.min(view.H - 30, tb.bottom + 50 + view.H * 0.13), 0.07 * k, r.v > 3 ? "#4ade80" : "#fff");
+    }
   },
 };
 

@@ -7,9 +7,13 @@
 // A cut needs the blade to actually swing: it is tested against the area the
 // blade swept between two camera frames, and the blade tip must move fast
 // enough. Holding the sword still in the path of a fruit (or bomb) does nothing.
+//
+// Touch mode: swipe a finger across the screen to cut. Only a quick swipe
+// cuts; resting the finger on a fruit (or a bomb) does nothing.
 
 import {
   DEMO, view, ctx, bodies, poseStamp, torso, demo, fakeBody, drawSkeleton, EMOJI_FONT, sfx, banner, hud, showOver,
+  input, pointer, recordKey,
 } from "../core.js";
 import { createGate } from "./gate.js";
 import { fx } from "../fx.js";
@@ -20,6 +24,8 @@ const START_LIVES = 3;
 const BLADE = 1.3;         // blade length, in torso lengths (shoulders-to-hips)
 const MIN_SPEED = 2.3;     // blade tip speed to cut, torso lengths per second
 const TRAIL_MS = 180;
+const TOUCH_MIN_SPEED = 1.0; // finger speed to cut, screen heights per second
+const TOUCH_TRAIL_MS = 160;
 const SWITCH_RATIO = 1.8;  // other hand must move this many times more...
 const SWITCH_MIN = 1.5;    // ...and at least this fast (torso lengths / s)...
 const SWITCH_MS = 250;     // ...for this long, to take the sword
@@ -36,8 +42,9 @@ const g = {
   blades: [null, null], trails: [[], []], lastStamp: -1, nextWave: 0, waves: 0,
   hand: null, act: [0, 0], switchSince: null,
   flash: 0, boom: null, endAt: 0, msgUntil: 0, slashes: [], sparkAt: 0,
-  best: Number(localStorage.getItem("best-sword")) || 0,
+  best: 0, ftrail: [],
 };
+const loadBest = () => Number(localStorage.getItem(recordKey("best-sword"))) || 0;
 
 // ---------- Player & blades ----------
 
@@ -112,7 +119,7 @@ function pickHand(cur, t) {
 
 // ---------- Flying things ----------
 
-const GRAVITY = () => view.H * (1.0 + Math.min(0.6, g.score * 0.02)); // px / s²
+const GRAVITY = () => view.H * (input.touch ? 1.15 : 1.0) * (1.0 + Math.min(0.6, g.score * 0.02)); // px / s²
 
 function posOf(it, t) {
   const s = (t - it.t0) / 1000;
@@ -124,11 +131,11 @@ function launch(now, p, bomb, delay) {
   const r = Math.min(W, H) * 0.075;
   const cx = p ? p.t.cx : W / 2;
   const len = p ? p.t.len : H * 0.2;
-  const reach = Math.max(W * 0.22, 2.2 * len);
+  const reach = input.touch ? W * 0.42 : Math.max(W * 0.22, 2.2 * len);
   // Peak point: within reach of the player's arms (and blade).
   const px = Math.min(W - r, Math.max(r, cx + (Math.random() * 2 - 1) * reach * 0.85));
-  const top = p ? p.t.sy - 1.3 * len : H * 0.15;
-  const bottom = p ? p.t.hy - 0.2 * len : H * 0.5;
+  const top = p ? p.t.sy - 1.3 * len : H * 0.12;
+  const bottom = p ? p.t.hy - 0.2 * len : H * 0.55;
   const py = Math.min(H * 0.7, Math.max(H * 0.08, top + Math.random() * (bottom - top)));
   const x0 = Math.min(W * 0.95, Math.max(W * 0.05, px + (Math.random() * 2 - 1) * W * 0.15));
   const y0 = H + r;
@@ -144,8 +151,10 @@ function launch(now, p, bomb, delay) {
 
 function wave(now, p) {
   g.waves++;
-  const count = 1 + (g.score >= 4 ? 1 : 0) + (g.score >= 12 && Math.random() < 0.5 ? 1 : 0) + (g.score >= 25 ? 1 : 0);
-  const bombChance = g.waves <= 3 ? 0 : Math.min(0.3, 0.12 + g.score * 0.008);
+  // A finger is quicker than a body: in touch mode more fruit, sooner.
+  const extra = input.touch ? (g.score >= 2 ? 1 : 0) + (g.score >= 18 ? 1 : 0) : 0;
+  const count = 1 + extra + (g.score >= 4 ? 1 : 0) + (g.score >= 12 && Math.random() < 0.5 ? 1 : 0) + (g.score >= 25 ? 1 : 0);
+  const bombChance = g.waves <= (input.touch ? 2 : 3) ? 0 : Math.min(input.touch ? 0.35 : 0.3, 0.12 + g.score * 0.008);
   let fruits = 0;
   for (let i = 0; i < count; i++) {
     const bomb = Math.random() < bombChance && (fruits > 0 || i < count - 1);
@@ -153,7 +162,7 @@ function wave(now, p) {
     launch(now, p, bomb, i * 260);
   }
   if (!fruits) launch(now, p, false, count * 260);
-  g.nextWave = now + Math.max(1100, 2300 - g.score * 40) + count * 260;
+  g.nextWave = now + (input.touch ? Math.max(750, 1700 - g.score * 30) : Math.max(1100, 2300 - g.score * 40)) + count * 260;
 }
 
 // ---------- Cutting ----------
@@ -183,6 +192,28 @@ function slash(k, cur, t) {
     g.score++;
     cutFruit(it, pos, Math.atan2(cur.b.y - prev.b.y, cur.b.x - prev.b.x), t);
   }
+  afterCuts(combo, cur.b);
+}
+
+// Touch mode: the finger moved from a to b ({x, y, t}).
+function touchSlash(a, b) {
+  const dt = (b.t - a.t) / 1000 || 0.016;
+  if (Math.hypot(b.x - a.x, b.y - a.y) / view.H / dt < TOUCH_MIN_SPEED) return;
+  let combo = 0;
+  for (const it of g.items) {
+    if (it.cut || b.t < it.t0) continue;
+    const pos = posOf(it, b.t);
+    if (distToSeg(pos, a, b) >= it.r * 1.1) continue;
+    it.cut = true;
+    if (it.bomb) { explode(it, pos, b.t); return; }
+    combo++;
+    g.score++;
+    cutFruit(it, pos, Math.atan2(b.y - a.y, b.x - a.x), b.t);
+  }
+  afterCuts(combo, b);
+}
+
+function afterCuts(combo, tip) {
   if (combo) {
     sfx.slice();
     sfx.good();
@@ -190,7 +221,7 @@ function slash(k, cur, t) {
       g.score += combo - 1; // bonus
       banner(`קומבו ×${combo}! +${combo - 1} 🔥`, "good");
       g.msgUntil = performance.now() + 900;
-      fx.text(`×${combo}`, cur.b.x, cur.b.y - 40, "#facc15", 0.13, 1100);
+      fx.text(`×${combo}`, tip.x, tip.y - 40, "#facc15", 0.13, 1100);
       fx.shake(6, 200);
     }
     updateHud();
@@ -238,7 +269,7 @@ function finish() {
   g.state = "over";
   if (g.score > g.best) {
     g.best = g.score;
-    localStorage.setItem("best-sword", String(g.best));
+    localStorage.setItem(recordKey("best-sword"), String(g.best));
   }
   const record = g.score > 0 && g.score > g.prevBest;
   if (record) { fx.confetti(); sfx.record(); }
@@ -337,6 +368,28 @@ function drawBlade(k, now) {
   ctx.restore();
 }
 
+// Touch mode: a glowing blade-like streak behind the finger, thin at its tail.
+function drawFingerTrail(now) {
+  const tr = g.ftrail;
+  if (tr.length < 2) return;
+  ctx.save();
+  ctx.lineCap = "round";
+  for (const [color, wide] of [["rgba(56,189,248,.35)", 3], ["#e0f2fe", 1]]) {
+    for (let i = 1; i < tr.length; i++) {
+      if (!tr[i - 1].down) continue;
+      const k = 1 - (now - tr[i].t) / TOUCH_TRAIL_MS;
+      if (k <= 0) continue;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = (3 + 11 * k) * wide;
+      ctx.beginPath();
+      ctx.moveTo(tr[i - 1].x, tr[i - 1].y);
+      ctx.lineTo(tr[i].x, tr[i].y);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
 // A bright flash along the cut line, for a moment after a fruit is cut.
 function drawSlashes(now) {
   g.slashes = g.slashes.filter((sl) => now - sl.t0 < 220);
@@ -375,7 +428,11 @@ export const swordGame = {
   title: "חרב הפירות",
   icon: "🗡️",
   accent: "#38bdf8",
-  best: () => (g.best ? `🏆 ${g.best}` : ""),
+  best: () => { const b = loadBest(); return b ? `🏆 ${b}` : ""; },
+  touch: {
+    players: "שחקן אחד · מגע",
+    desc: "החליקו את האצבע מהר על המסך כדי לחתוך פירות. רק החלקה מהירה חותכת. פרי שנופל מוריד חיים, ופצצה אסור לחתוך!",
+  },
   players: "שחקן אחד",
   desc: "חרב זוהרת ביד שמניפים. פירות נזרקים אליכם: הניפו את החרב וחתכו אותם. פרי שנופל שלם מוריד חיים, ופצצה אסור לחתוך!",
 
@@ -383,17 +440,31 @@ export const swordGame = {
     Object.assign(g, {
       state: "calibrate", score: 0, lives: START_LIVES, items: [], pieces: [], drops: [],
       blades: [null, null], trails: [[], []], waves: 0, flash: 0, boom: null, msgUntil: 0,
-      hand: null, act: [0, 0], switchSince: null, slashes: [], prevBest: g.best,
+      hand: null, act: [0, 0], switchSince: null, slashes: [], ftrail: [],
     });
+    g.best = loadBest();
+    g.prevBest = g.best;
     demo.bodies = demoBodies;
     gate.reset();
     updateHud();
   },
 
   update(now) {
-    const p = me(now);
+    const p = input.touch ? null : me(now);
     const stamp = poseStamp();
-    if (p && stamp !== g.lastStamp) {
+    if (input.touch) {
+      // Finger trail; each move is checked as a slash.
+      if (pointer.down) {
+        const last = g.ftrail[g.ftrail.length - 1];
+        const cur = { x: pointer.x, y: pointer.y, t: now };
+        if (last && last.down && now - last.t < 120 && g.state === "play") touchSlash(last, cur);
+        cur.down = true;
+        g.ftrail.push(cur);
+      } else if (g.ftrail.length && g.ftrail[g.ftrail.length - 1].down) {
+        g.ftrail.push({ ...g.ftrail[g.ftrail.length - 1], down: false, t: now });
+      }
+      g.ftrail = g.ftrail.filter((q) => now - q.t < TOUCH_TRAIL_MS);
+    } else if (p && stamp !== g.lastStamp) {
       g.lastStamp = stamp;
       const cur = makeBlades(p, stamp);
       trackActivity(cur, stamp);
@@ -407,7 +478,7 @@ export const swordGame = {
     }
 
     if (g.state === "calibrate") {
-      if (gate.update(now, !!p)) {
+      if (gate.update(now, input.touch || !!p)) {
         g.state = "play";
         g.nextWave = now + 500;
         sfx.go();
@@ -507,7 +578,8 @@ export const swordGame = {
     }
 
     drawSlashes(now);
-    if (g.state !== "calibrate" && g.hand != null) drawBlade(g.hand, now);
+    if (input.touch) drawFingerTrail(now);
+    else if (g.state !== "calibrate" && g.hand != null) drawBlade(g.hand, now);
 
     if (g.boom) {
       const s = (now - g.boom.t0) / 1000;

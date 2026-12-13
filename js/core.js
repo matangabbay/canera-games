@@ -35,6 +35,66 @@ function resize() {
 }
 window.addEventListener("resize", resize);
 resize();
+canvas.addEventListener("pointerdown", onDown);
+canvas.addEventListener("pointermove", onMove);
+window.addEventListener("pointerup", onUp);
+window.addEventListener("pointercancel", onUp);
+
+// ---------- Play mode: camera or touch ----------
+// Camera mode: the body is the controller. Touch mode: no camera at all, the
+// games are played with a finger on the screen. Records are kept separately.
+
+export const input = { touch: localStorage.getItem("mode") === "touch" };
+export function setTouchMode(on) {
+  input.touch = on;
+  localStorage.setItem("mode", on ? "touch" : "camera");
+}
+// Storage key for a record: touch-mode records are separate.
+export const recordKey = (name) => (input.touch ? `${name}-touch` : name);
+
+// Finger on the screen (touch mode). x/y: where the main finger is (or was
+// last); dx/dy: how far it moved since the game last asked (pointerDelta);
+// taps: every finger that touched the screen, with its time.
+export const pointer = { down: false, x: 0, y: 0, dx: 0, dy: 0, taps: [], id: null, seen: false };
+function onDown(e) {
+  if (!input.touch) return;
+  e.preventDefault();
+  pointer.taps.push({ x: e.clientX, y: e.clientY, t: performance.now() });
+  if (pointer.taps.length > 60) pointer.taps.splice(0, 30);
+  if (pointer.id == null || !pointer.down) {
+    // Keep getting this finger's moves even over the score pills or buttons.
+    try { canvas.setPointerCapture(e.pointerId); } catch { /* not supported */ }
+    pointer.id = e.pointerId;
+    pointer.down = true;
+    pointer.seen = true;
+    pointer.x = e.clientX;
+    pointer.y = e.clientY;
+  }
+}
+function onMove(e) {
+  if (!input.touch || e.pointerId !== pointer.id || !pointer.down) return;
+  e.preventDefault();
+  pointer.dx += e.clientX - pointer.x;
+  pointer.dy += e.clientY - pointer.y;
+  pointer.x = e.clientX;
+  pointer.y = e.clientY;
+}
+function onUp(e) {
+  if (e.pointerId === pointer.id) { pointer.down = false; pointer.id = null; }
+}
+// Movement since the last call (for dragging something by the finger's motion).
+export function pointerDelta() {
+  const d = { x: pointer.dx, y: pointer.dy };
+  pointer.dx = pointer.dy = 0;
+  return d;
+}
+// Taps since a time (and forget older ones).
+export function tapsSince(t) {
+  return pointer.taps.filter((p) => p.t > t);
+}
+export function resetPointer() {
+  Object.assign(pointer, { down: false, dx: 0, dy: 0, taps: [], id: null, seen: false });
+}
 
 // ---------- Camera & model ----------
 
@@ -48,6 +108,12 @@ function videoRect() {
   const s = Math.max(W / vw, H / vh);
   const w = vw * s, h = vh * s;
   return { x: (W - w) / 2, y: (H - h) / 2, w, h };
+}
+
+export function stopCamera() {
+  if (camera.stream) camera.stream.getTracks().forEach((t) => t.stop());
+  camera.stream = null;
+  video.srcObject = null;
 }
 
 export async function startCamera() {
@@ -354,9 +420,32 @@ function vignetteFill() {
   return vignette;
 }
 
+// Touch mode backdrop: deep blue with two slowly drifting colored glows.
+function drawTouchBackdrop() {
+  const { W, H } = view;
+  const t = performance.now() / 1000;
+  const bg = ctx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, "#151a36");
+  bg.addColorStop(1, "#070912");
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+  const glow = (x, y, r, rgb) => {
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, `rgba(${rgb},.28)`);
+    g.addColorStop(1, `rgba(${rgb},0)`);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+  };
+  const R = Math.max(W, H) * 0.6;
+  glow(W * (0.25 + 0.08 * Math.sin(t * 0.3)), H * (0.2 + 0.1 * Math.cos(t * 0.25)), R, "255,95,143");
+  glow(W * (0.78 + 0.07 * Math.cos(t * 0.27)), H * (0.85 + 0.08 * Math.sin(t * 0.33)), R, "79,70,229");
+}
+
 export function drawCamera() {
   const { W, H } = view;
-  if (DEMO || video.readyState < 2) {
+  if (input.touch) {
+    drawTouchBackdrop();
+  } else if (DEMO || video.readyState < 2) {
     const bg = ctx.createLinearGradient(0, 0, 0, H);
     bg.addColorStop(0, "#1a2140");
     bg.addColorStop(1, "#0b0e1a");
