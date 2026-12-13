@@ -24,6 +24,7 @@ html, body {
 
 /* HUD */
 #hud {
+  direction: ltr; /* scores on the left, in player order */
   position: fixed;
   top: 0; left: 0; right: 0;
   display: flex;
@@ -85,20 +86,43 @@ html, body {
 }
 .overlay[hidden] { display: none; }
 .card {
-  width: min(560px, 100%);
+  width: min(620px, 100%);
   background: #161a23;
   border: 1px solid #2a3040;
   border-radius: 20px;
   padding: 24px;
   text-align: center;
 }
-h1 { margin: 0 0 12px; font-size: 40px; color: #f87171; }
+h1 { margin: 0 0 8px; font-size: 36px; color: #f87171; }
 h2 { margin: 0 0 8px; font-size: 32px; }
-.steps { text-align: right; line-height: 1.6; padding-inline-start: 22px; margin: 0 0 18px; }
-.steps li { margin-bottom: 6px; }
+.tip { color: #cfd5e2; line-height: 1.5; margin: 0 0 14px; }
+
+#game-list { display: grid; gap: 10px; }
+.game-card {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  width: 100%;
+  text-align: right;
+  background: #1f2433;
+  color: #f4f5f7;
+  border: 1px solid #333b50;
+  border-radius: 16px;
+  padding: 14px 16px;
+  cursor: pointer;
+  font: inherit;
+}
+.game-card:hover, .game-card:focus-visible { border-color: #ef4444; }
+.game-card.loading { opacity: .6; cursor: wait; }
+.game-card.loading .game-title::after { content: " · טוען…"; color: #9aa3b5; font-weight: 400; }
+.game-icon { font-size: 40px; line-height: 1; }
+.game-text { display: grid; gap: 2px; }
+.game-title { font-size: 22px; font-weight: 800; }
+.game-players { font-size: 14px; color: #fca5a5; }
+.game-desc { font-size: 15px; color: #b6bdcc; line-height: 1.45; }
 .muted { color: #9aa3b5; margin: 12px 0 0; }
 .error { color: #fca5a5; margin: 12px 0 0; line-height: 1.5; }
-.big-score { font-size: 48px; font-weight: 800; margin: 8px 0; }
+.big-score { font-size: 48px; direction: ltr; font-weight: 800; margin: 8px 0; }
 
 .choice { display: flex; gap: 8px; justify-content: center; margin-bottom: 16px; }
 .seg {
@@ -124,5 +148,4 @@ button.primary, button.secondary {
   cursor: pointer;
 }
 button.primary { background: #ef4444; color: #fff; }
-button.primary:disabled { opacity: .6; cursor: wait; }
 button.secondary { background: #222838; color: #cfd5e2; margin-top: 10px; font-size: 18px; }

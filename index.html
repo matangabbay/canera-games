@@ -5,58 +5,53 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0b0d12">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <title>צא מהאיקס</title>
+  <title>משחקי מצלמה</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <video id="video" playsinline muted autoplay></video>
   <canvas id="stage"></canvas>
 
-  <!-- HUD during the game -->
+  <!-- HUD during a game -->
   <div id="hud" hidden>
     <div class="hud-group">
-      <span class="pill" id="score">0</span>
-      <span class="pill" id="lives"></span>
+      <span class="pill" id="hud-a"></span>
+      <span class="pill" id="hud-b"></span>
     </div>
     <div class="hud-group">
       <button class="icon-btn" id="btn-flip" title="החלף מצלמה" aria-label="החלף מצלמה">🔄</button>
-      <button class="icon-btn" id="btn-exit" title="יציאה" aria-label="יציאה">✕</button>
+      <button class="icon-btn" id="btn-exit" title="לתפריט" aria-label="לתפריט">✕</button>
     </div>
   </div>
 
-  <!-- Center message (countdown, hit, miss) -->
+  <!-- Messages (instructions, hit, miss) -->
   <div id="banner" hidden></div>
 
-  <!-- Start screen -->
+  <!-- Game menu -->
   <section class="overlay" id="menu">
     <div class="card">
-      <h1>צא מהאיקס</h1>
-      <ol class="steps">
-        <li>העמד את הטלפון <b>לרוחב</b>, במרחק 2–3 מטר, כך שכל הגוף ייראה.</li>
-        <li>שקף את המסך לטלוויזיה (AirPlay / Smart View / Cast).</li>
-        <li>כשמופיעים איקסים אדומים, זוז לאזור בלי איקס לפני שהזמן נגמר. <b>כל הגוף</b> צריך לצאת מהאיקס!</li>
-      </ol>
+      <h1>משחקי מצלמה</h1>
+      <p class="tip">📱 טלפון <b>לרוחב</b>, 2–3 מטר מכם, כל הגוף בתמונה · 📺 שקפו את המסך לטלוויזיה</p>
       <div class="choice" role="group" aria-label="בחירת מצלמה">
         <button class="seg" data-facing="user">מצלמה קדמית</button>
         <button class="seg" data-facing="environment">מצלמה אחורית</button>
       </div>
-      <button class="primary" id="btn-start">התחל</button>
-      <p class="muted" id="best-line"></p>
+      <div id="game-list"></div>
       <p class="error" id="error" hidden></p>
     </div>
   </section>
 
-  <!-- Game over screen -->
+  <!-- Game over -->
   <section class="overlay" id="over" hidden>
     <div class="card">
-      <h2>המשחק נגמר</h2>
-      <p class="big-score"><span id="final-score">0</span> נקודות</p>
-      <p class="muted" id="final-best"></p>
+      <h2 id="over-title"></h2>
+      <p class="big-score" id="over-big"></p>
+      <p class="muted" id="over-sub"></p>
       <button class="primary" id="btn-again">שחק שוב</button>
-      <button class="secondary" id="btn-menu">לתפריט</button>
+      <button class="secondary" id="btn-menu">לתפריט המשחקים</button>
     </div>
   </section>
 
-  <script type="module" src="game.js"></script>
+  <script type="module" src="js/main.js"></script>
 </body>
 </html>
