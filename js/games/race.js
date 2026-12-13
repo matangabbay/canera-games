@@ -10,7 +10,13 @@ import { createGate } from "./gate.js";
 
 const gate = createGate();
 
-const DIST = 100;          // meters
+// Race lengths (difficulty). The chosen one is remembered on the phone.
+const LEVELS = [
+  { dist: 25, label: "קל", icon: "🙂" },
+  { dist: 50, label: "בינוני", icon: "💪" },
+  { dist: 100, label: "קשה", icon: "🔥" },
+];
+let DIST = Number(localStorage.getItem("race-dist")) || 50; // meters
 const STRIDE = 1.5;        // meters per step
 const CADENCE_MS = 1200;   // steps are counted over this window to get the speed
 const LIFT = 0.15;         // knee higher than the other by this much (torso lengths) = a step
@@ -30,19 +36,25 @@ const g = {
 
 // ---------- Records ----------
 
-function loadRecords() {
+// All records are stored together; each one says its distance (older ones
+// without a distance were 100 m races).
+function allRecords() {
   try { return JSON.parse(localStorage.getItem(RECORDS_KEY)) || []; } catch { return []; }
 }
+function loadRecords(dist = DIST) {
+  return allRecords().filter((r) => (r.dist ?? 100) === dist).sort((a, b) => a.ms - b.ms);
+}
 function saveRecord(rec) {
-  const list = [...loadRecords(), rec].sort((a, b) => a.ms - b.ms).slice(0, 50);
-  localStorage.setItem(RECORDS_KEY, JSON.stringify(list));
-  return list.findIndex((r) => r.id === rec.id) + 1; // place in the table
+  const keep = LEVELS.flatMap(({ dist }) =>
+    (dist === rec.dist ? [...loadRecords(dist), rec].sort((a, b) => a.ms - b.ms) : loadRecords(dist)).slice(0, 50));
+  localStorage.setItem(RECORDS_KEY, JSON.stringify(keep));
+  return loadRecords(rec.dist).findIndex((r) => r.id === rec.id) + 1; // place in the table
 }
 
 const fmt = (ms) => (ms / 1000).toFixed(2);
 
-function recordsTable(highlight = []) {
-  const list = loadRecords().slice(0, RECORDS_SHOWN);
+function recordsTable(dist = DIST, highlight = []) {
+  const list = loadRecords(dist).slice(0, RECORDS_SHOWN);
   if (!list.length) {
     const p = document.createElement("p");
     p.className = "records-empty";
@@ -68,6 +80,29 @@ function recordsTable(highlight = []) {
     }
   });
   return table;
+}
+
+// Records screen: a tab per distance.
+function recordsScreen() {
+  const box = document.createElement("div");
+  const tabs = document.createElement("div");
+  tabs.className = "choice";
+  const holder = document.createElement("div");
+  const show = (dist) => {
+    holder.replaceChildren(recordsTable(dist));
+    tabs.querySelectorAll("button").forEach((b) => b.classList.toggle("active", Number(b.dataset.dist) === dist));
+  };
+  for (const lv of LEVELS) {
+    const b = document.createElement("button");
+    b.className = "seg";
+    b.dataset.dist = lv.dist;
+    b.textContent = `${lv.dist} מ' · ${lv.label}`;
+    b.addEventListener("click", () => show(lv.dist));
+    tabs.appendChild(b);
+  }
+  box.append(tabs, holder);
+  show(DIST);
+  return box;
 }
 
 // ---------- Players & steps ----------
@@ -144,11 +179,11 @@ function finishRace() {
   const ids = [];
   const places = g.runners.map((r) => {
     if (r.finish == null) return null;
-    const rec = { id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, ms: r.finish, date, mode: g.solo ? "solo" : "duel", who: r.emoji };
+    const rec = { id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, ms: r.finish, dist: DIST, date, mode: g.solo ? "solo" : "duel", who: r.emoji };
     ids.push(rec.id);
     return saveRecord(rec);
   });
-  const table = recordsTable(ids);
+  const table = recordsTable(DIST, ids);
 
   if (g.solo) {
     const r = g.runners[0];
@@ -156,14 +191,14 @@ function finishRace() {
       showOver("הזמן נגמר ⏱", `${Math.floor(r.dist)} מ'`, "נסו לרוץ מהר יותר כדי להגיע לסיום", table);
     } else {
       const place = places[0];
-      showOver(place === 1 ? "🏆 שיא חדש!" : "🏁 סיימת!", `${fmt(r.finish)} שנ'`, `מקום ${place} בטבלת השיאים`, table);
+      showOver(place === 1 ? "🏆 שיא חדש!" : "🏁 סיימת!", `${fmt(r.finish)} שנ'`, `${DIST} מ' · מקום ${place} בטבלת השיאים`, table);
     }
     return;
   }
   const done = g.runners.filter((r) => r.finish != null).sort((a, b) => a.finish - b.finish);
   const title = done.length ? `${done[0].name} ניצח! 🏆` : "אף אחד לא סיים ⏱";
   const big = g.runners.map((r) => `${r.emoji} ${r.finish != null ? fmt(r.finish) : `${Math.floor(r.dist)} מ'`}`).join("   ");
-  const sub = done.length === 2 ? `הפרש: ${fmt(done[1].finish - done[0].finish)} שנ'` : "";
+  const sub = `${DIST} מ'` + (done.length === 2 ? ` · הפרש: ${fmt(done[1].finish - done[0].finish)} שנ'` : "");
   showOver(title, big, sub, table);
 }
 
@@ -198,7 +233,7 @@ function drawTrack(now) {
   ctx.font = "600 13px system-ui, sans-serif";
   ctx.fillStyle = "rgba(255,255,255,.55)";
   ctx.textAlign = "center";
-  for (const m of [0, 25, 50, 75]) {
+  for (const m of [0, 0.25, 0.5, 0.75].map((f) => f * DIST)) {
     const x = start + ((finish - start) * m) / DIST;
     ctx.fillRect(x - 1, top, 2, bottom - top);
     if (m) ctx.fillText(`${m}`, x + 12, top + 10);
@@ -294,8 +329,18 @@ export const raceGame = {
   title: "מרוץ",
   icon: "🏃",
   players: "שחקן אחד או שניים",
-  desc: "רצים במקום! ככל שמרימים ברכיים מהר יותר, הרץ על המסלול מהיר יותר. לבד נגד השעון או תחרות של שניים, עם טבלת שיאים.",
-  records: { label: "🏆 שיאי מרוץ", title: "🏆 שיאי מרוץ 100 מ'", render: () => recordsTable() },
+  desc: "רצים במקום! ככל שמרימים ברכיים מהר יותר, הרץ על המסלול מהיר יותר. 25, 50 או 100 מטר, לבד נגד השעון או תחרות של שניים.",
+  records: { label: "🏆 שיאי מרוץ", title: "🏆 שיאי מרוץ", render: recordsScreen },
+  options: {
+    title: "🏃 בחרו מרחק",
+    choices: () => LEVELS.map((lv) => ({
+      value: lv.dist,
+      label: `${lv.icon} ${lv.dist} מטר · ${lv.label}`,
+      sub: (() => { const b = loadRecords(lv.dist)[0]; return b ? `השיא: ${fmt(b.ms)} שנ'` : "עוד אין שיא"; })(),
+    })),
+    current: () => DIST,
+    choose: (v) => { DIST = v; localStorage.setItem("race-dist", String(v)); },
+  },
 
   start(now) {
     Object.assign(g, { state: "calibrate", runners: [], solo: undefined });

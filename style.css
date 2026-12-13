@@ -132,6 +132,14 @@ button.small {
   background: #222838; color: #fde68a; border: 1px solid #3b4257; border-radius: 999px;
   padding: 8px 16px; font: inherit; font-size: 15px; cursor: pointer;
 }
+#options-list { display: grid; gap: 10px; margin: 12px 0 4px; }
+.option-btn {
+  display: grid; gap: 2px; width: 100%; padding: 14px; border-radius: 14px; cursor: pointer;
+  background: #1f2433; color: #f4f5f7; border: 1px solid #333b50; font: inherit; text-align: center;
+}
+.option-btn.current { border-color: #ef4444; }
+.option-btn b { font-size: 22px; }
+.option-btn span { font-size: 14px; color: #9aa3b5; }
 #over-extra:empty { display: none; }
 #over-extra { margin: 6px 0 12px; }
 table.records { width: 100%; border-collapse: collapse; font-size: 15px; margin: 8px 0; }
@@ -182,20 +190,10 @@ button.secondary { background: #222838; color: #cfd5e2; margin-top: 10px; font-s
   .game-icon { font-size: 26px; }
   .game-title { font-size: 17px; }
   .game-desc { font-size: 10.5px; line-height: 1.3; }
-  #menu-extra { display: flex; justify-content: center; gap: 8px; margin-top: 10px; }
-#menu-extra:empty { display: none; }
-button.small {
-  background: #222838; color: #fde68a; border: 1px solid #3b4257; border-radius: 999px;
-  padding: 8px 16px; font: inherit; font-size: 15px; cursor: pointer;
-}
-#over-extra:empty { display: none; }
-#over-extra { margin: 6px 0 12px; }
-table.records { width: 100%; border-collapse: collapse; font-size: 15px; margin: 8px 0; }
-table.records th { color: #9aa3b5; font-weight: 600; padding: 4px 6px; border-bottom: 1px solid #2a3040; }
-table.records td { padding: 5px 6px; border-bottom: 1px solid #1f2433; font-variant-numeric: tabular-nums; }
-table.records tr.mine td { background: rgba(250, 204, 21, .15); color: #fde68a; font-weight: 700; }
-.records-empty { color: #9aa3b5; margin: 12px 0; }
-.version { margin-top: 8px; }
+  .version { margin-top: 8px; }
+  #options-list { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 8px 0 2px; }
+  .option-btn { padding: 12px 8px; }
+  .option-btn b { font-size: 18px; }
   h2 { font-size: 26px; }
   .big-score { font-size: 38px; margin: 4px 0; }
   button.primary { padding: 10px; font-size: 20px; }

@@ -12,7 +12,7 @@ import { raceGame } from "./games/race.js";
 const GAMES = [xGame, dodgeGame, swordGame, raceGame, duelGame];
 
 // Shown at the bottom of the menu, to see which version is running.
-const VERSION = "2026-12-13 · 8";
+const VERSION = "2026-12-13 · 9";
 
 const ui = {
   records: $("records"), recordsTitle: $("records-title"), recordsBody: $("records-body"),
@@ -56,11 +56,36 @@ function renderMenu() {
       b.querySelector(".game-title").textContent = game.title;
       b.querySelector(".game-players").textContent = game.players;
       b.querySelector(".game-desc").textContent = game.desc;
-      b.addEventListener("click", () => play(game, b));
+      b.addEventListener("click", () => (game.options ? showOptions(game, b) : play(game, b)));
       return b;
     }),
   );
 }
+
+// Games with options (e.g. race distance) ask for them before starting.
+function showOptions(game, card) {
+  const o = game.options;
+  $("options-title").textContent = o.title;
+  $("options-list").replaceChildren(
+    ...o.choices().map((c) => {
+      const b = document.createElement("button");
+      b.className = "option-btn" + (c.value === o.current() ? " current" : "");
+      const t = document.createElement("b");
+      t.textContent = c.label;
+      const s = document.createElement("span");
+      s.textContent = c.sub || "";
+      b.append(t, s);
+      b.addEventListener("click", () => {
+        o.choose(c.value);
+        $("options").hidden = true;
+        play(game, card);
+      });
+      return b;
+    }),
+  );
+  $("options").hidden = false;
+}
+$("btn-options-back").addEventListener("click", () => { $("options").hidden = true; });
 
 // Games can add a button under the game list (e.g. a records table).
 function renderMenuExtras() {
