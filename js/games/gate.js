@@ -44,6 +44,7 @@ export function createGate() {
   function startCountdown(now) {
     s.state = "countdown";
     s.countFrom = now;
+    window.dispatchEvent(new Event("game-countdown"));
     s.lastTick = Math.ceil(COUNTDOWN_MS / 1000);
     banner(input.touch ? "מתחילים! 🚀" : "מתחילים! הורידו ידיים ✋", "good");
     sfx.good();

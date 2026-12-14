@@ -10,6 +10,7 @@ import {
   input, pointer, recordKey,
 } from "../core.js";
 import { createGate } from "./gate.js";
+import * as scores from "../scores.js";
 import { fx } from "../fx.js";
 
 const gate = createGate();
@@ -25,7 +26,8 @@ const g = {
   roundStart: 0, roundDur: 5000, lastTick: 0, resultUntil: 0, order: new Map(), resultAt: 0, good: false,
   best: 0,
 };
-const loadBest = () => Number(localStorage.getItem(recordKey("best"))) || 0;
+const SCORES = { legacy: "best", unit: "נקודות" };
+const loadBest = () => scores.best("x", SCORES)?.v || 0;
 
 // Touch mode: the finger's point (the middle of the screen before the first touch).
 function fingerPoint() {
@@ -202,13 +204,11 @@ function endRound(now) {
 
 function finish() {
   g.state = "over";
-  if (g.score > g.best) {
-    g.best = g.score;
-    localStorage.setItem(recordKey("best"), String(g.best));
-  }
-  const record = g.score > 0 && g.score === g.best && g.score > g.prevBest;
+  const res = scores.submit("x", g.score, SCORES);
+  g.best = Math.max(g.best, g.score);
+  const record = g.score > 0 && scores.isRecord(res);
   if (record) { fx.confetti(); sfx.record(); }
-  showOver(record ? "🏆 שיא חדש!" : "המשחק נגמר", `${g.score} נקודות`, `השיא שלך: ${g.best}`, null, { win: record });
+  showOver(record ? "🏆 שיא חדש!" : "המשחק נגמר", `${g.score} נקודות`, `השיא: ${g.best}`, scores.overExtra("x", res, SCORES), { win: record });
 }
 
 // ---------- Demo controls ----------
@@ -234,6 +234,7 @@ export const xGame = {
   icon: "❌",
   accent: "#fb7185",
   best: () => { const b = loadBest(); return b ? `🏆 ${b}` : ""; },
+  records: () => scores.table("x", SCORES),
   touch: {
     players: "שחקן אחד · מגע",
     desc: "ריבועי איקס ממלאים את המסך. הזיזו את האצבע לריבוע פנוי לפני שהזמן נגמר. בכל סיבוב פחות ריבועים פנויים ופחות זמן!",

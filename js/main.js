@@ -5,25 +5,32 @@ import {
   input, setTouchMode, resetPointer,
 } from "./core.js";
 import { fx } from "./fx.js";
+import { playerName, setPlayerName } from "./scores.js";
 import { xGame } from "./games/xgame.js";
 import { duelGame } from "./games/duel.js";
 import { dodgeGame } from "./games/dodge.js";
 import { swordGame } from "./games/sword.js";
 import { raceGame } from "./games/race.js";
+import { freezeGame } from "./games/freeze.js";
+import { poseGame } from "./games/pose.js";
+import { keeperGame } from "./games/keeper.js";
+import { fitnessGame } from "./games/fitness.js";
+import { reflexGame } from "./games/reflex.js";
 
-const GAMES = [xGame, dodgeGame, swordGame, raceGame, duelGame];
+const GAMES = [xGame, freezeGame, dodgeGame, swordGame, keeperGame, raceGame, poseGame, fitnessGame, duelGame, reflexGame];
 
 // Shown at the bottom of the menu, to see which version is running.
-const VERSION = "2026-12-14 · 12";
+const VERSION = "2026-12-14 · 13";
 
 const ui = {
   records: $("records"), recordsTitle: $("records-title"), recordsBody: $("records-body"),
-  menuExtra: $("menu-extra"),
+  recordsTabs: $("records-tabs"), recordsGame: $("records-game"), name: $("btn-name"),
   menu: $("menu"), list: $("game-list"), error: $("error"), hud: $("hud"), over: $("over"),
   again: $("btn-again"), toMenu: $("btn-menu"), flip: $("btn-flip"), exit: $("btn-exit"),
 };
 
 let current = null; // the game being played, or null in the menu
+let lastGame = null; // the last game played (for "share result")
 let loading = false;
 let wakeLock = null;
 
@@ -51,11 +58,16 @@ requestAnimationFrame(frame);
 
 // ---------- Menu ----------
 
+// Can this game be played in the current mode (camera or touch)?
+const playable = (game) => (input.touch ? !!game.touch : game.camera !== false);
+
 function renderMenu() {
+  // Games of the current mode first; the others (greyed out) at the end.
+  const list = [...GAMES.filter(playable), ...GAMES.filter((g) => !playable(g))];
   ui.list.replaceChildren(
-    ...GAMES.map((game, i) => {
+    ...list.map((game, i) => {
       const b = document.createElement("button");
-      const off = input.touch && !game.touch; // no touch version
+      const off = !playable(game);
       b.className = "game-card" + (off ? " unavailable" : "");
       b.style.setProperty("--accent", game.accent || "#f87171");
       b.style.setProperty("--i", i);
@@ -70,7 +82,9 @@ function renderMenu() {
       b.querySelector(".game-icon").textContent = game.icon;
       b.querySelector(".game-title").textContent = game.title;
       const t = input.touch && game.touch;
-      b.querySelector(".game-players").textContent = off ? "📷 רק במצב מצלמה" : t ? game.touch.players : game.players;
+      b.querySelector(".game-players").textContent = off
+        ? (input.touch ? "📷 רק במצב מצלמה" : "👆 רק במצב מגע")
+        : t ? game.touch.players : game.players;
       b.querySelector(".game-desc").textContent = t ? game.touch.desc : game.desc;
       b.querySelector(".game-best").textContent = off ? "" : game.best?.() || "";
       b.addEventListener("click", () => {
@@ -108,22 +122,28 @@ function showOptions(game, card) {
 }
 $("btn-options-back").addEventListener("click", () => { $("options").hidden = true; });
 
-// Games can add a button under the game list (e.g. a records table).
-function renderMenuExtras() {
-  ui.menuExtra.replaceChildren(
-    ...GAMES.filter((g) => g.records).map((game) => {
+// Records: a tab for each game of the current mode.
+let recordsTab = null;
+function showRecords(game) {
+  const games = GAMES.filter((g) => g.records && playable(g));
+  if (!games.length) return;
+  recordsTab = games.includes(game) ? game : games.includes(recordsTab) ? recordsTab : games[0];
+  ui.recordsTitle.textContent = "🏆 טבלאות שיאים" + (input.touch ? " · 👆 מגע" : "");
+  ui.recordsTabs.replaceChildren(
+    ...games.map((g) => {
       const b = document.createElement("button");
-      b.className = "small";
-      b.textContent = game.records.label;
-      b.addEventListener("click", () => {
-        ui.recordsTitle.textContent = game.records.title + (input.touch ? " · 👆 מגע" : "");
-        ui.recordsBody.replaceChildren(game.records.render());
-        ui.records.hidden = false;
-      });
+      b.className = "seg" + (g === recordsTab ? " active" : "");
+      b.textContent = g.icon;
+      b.title = g.title;
+      b.addEventListener("click", () => showRecords(g));
       return b;
     }),
   );
+  ui.recordsGame.textContent = `${recordsTab.icon} ${recordsTab.title}`;
+  ui.recordsBody.replaceChildren(recordsTab.records());
+  ui.records.hidden = false;
 }
+$("btn-records").addEventListener("click", () => showRecords());
 $("btn-records-close").addEventListener("click", () => { ui.records.hidden = true; });
 
 function setFacing(f) {
@@ -133,6 +153,42 @@ function setFacing(f) {
 }
 document.querySelectorAll(".seg[data-facing]").forEach((b) => b.addEventListener("click", () => setFacing(b.dataset.facing)));
 setFacing(camera.facing);
+
+// ---------- Sharing ----------
+
+const SITE = "https://matangabbay.github.io/canera-games/";
+
+async function share(text) {
+  const full = `${text}\n${SITE}`;
+  try {
+    if (navigator.share) { await navigator.share({ text, url: SITE }); return; }
+  } catch (e) {
+    if (e?.name === "AbortError") return; // closed the share sheet
+  }
+  // No share sheet (e.g. a computer): WhatsApp in a new tab.
+  window.open(`https://wa.me/?text=${encodeURIComponent(full)}`, "_blank", "noopener");
+}
+
+$("btn-share").addEventListener("click", () =>
+  share("🎮 משחקי מצלמה: משחקי תנועה לטלפון ולטלוויזיה. הגוף שלכם הוא השלט! בואו לשחק 👇"));
+
+$("btn-share-result").addEventListener("click", () => {
+  const game = lastGame;
+  const big = $("over-big").textContent;
+  const text = ui.over.dataset.share || `${game.icon} ${$("over-title").textContent} · ${big} ב"${game.title}". נסו לנצח אותי! 👇`;
+  share(text);
+});
+
+// ---------- Player name ----------
+
+function renderName() {
+  const n = playerName();
+  ui.name.textContent = n ? `👤 ${n}` : "👤 מי משחק?";
+}
+ui.name.addEventListener("click", () => {
+  const n = prompt("מה השם שלך? (יופיע בטבלאות השיאים)", playerName());
+  if (n != null) { setPlayerName(n); renderName(); }
+});
 
 // Camera or touch mode
 function setMode(touch) {
@@ -145,12 +201,28 @@ function setMode(touch) {
 }
 document.querySelectorAll(".seg[data-mode]").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode === "touch")));
 
+// How to play, on the waiting screen (the menu cards are short in landscape).
+let howtoTimer = 0;
+function showHowto(game) {
+  const el = $("howto");
+  el.textContent = input.touch && game.touch ? game.touch.desc : game.desc;
+  el.hidden = false;
+  clearTimeout(howtoTimer);
+  howtoTimer = setTimeout(hideHowto, 15000);
+}
+function hideHowto() { $("howto").hidden = true; }
+window.addEventListener("game-countdown", hideHowto);
+new MutationObserver(() => { if (!ui.over.hidden) hideHowto(); }).observe(ui.over, { attributes: true, attributeFilter: ["hidden"] });
+
 function showMenu() {
+  current?.stop?.(); // e.g. the freeze game's music
   current = null;
+  hideHowto();
   if (updateReady) { location.reload(); return; }
   banner("");
   fx.reset();
   renderMenu(); // fresh best scores, and the cards animate in again
+  renderName();
   ui.hud.hidden = true;
   ui.over.hidden = true;
   ui.menu.hidden = false;
@@ -176,8 +248,9 @@ async function play(game, card) {
     requestWakeLock();
     ui.menu.hidden = true;
     ui.hud.hidden = false;
-    current = game;
+    current = lastGame = game;
     fx.reset();
+    showHowto(game);
     game.start(performance.now());
   } catch (err) {
     console.error(err);
@@ -202,6 +275,7 @@ ui.again.addEventListener("click", () => {
   fx.reset();
   resetPointer();
   current.start(performance.now());
+  showHowto(current);
 });
 ui.toMenu.addEventListener("click", showMenu);
 ui.exit.addEventListener("click", showMenu);
@@ -215,7 +289,12 @@ ui.flip.addEventListener("click", async () => {
 // On iOS, if the page scrolls or zooms even a little (e.g. after rotating),
 // taps land on the wrong button. The page never needs to scroll, so snap it
 // back whenever it moves.
-const unshift = () => { if (window.scrollX || window.scrollY) window.scrollTo(0, 0); };
+// (Not while typing a name: the keyboard may move the page to show the box.)
+const unshift = () => {
+  if (document.activeElement?.tagName === "INPUT") return;
+  if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
+};
+document.addEventListener("focusout", () => setTimeout(unshift, 100));
 window.addEventListener("scroll", unshift, { passive: true });
 window.addEventListener("resize", () => setTimeout(unshift, 50));
 window.addEventListener("orientationchange", () => setTimeout(unshift, 300));
@@ -274,6 +353,5 @@ $("version").textContent = `גרסה ${VERSION}`;
 // Canvas text uses the same font as the menus once it has loaded.
 document.fonts?.load?.("800 20px Rubik").catch(() => {});
 
-renderMenuExtras();
 setMode(input.touch);
 showMenu();

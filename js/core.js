@@ -12,7 +12,7 @@ const GESTURE_URL =
 const MIN_VISIBILITY = 0.5;
 const MIN_POINTS_FOR_BODY = 4;
 const POSE_STALE_MS = 500; // forget bodies if nothing was detected for this long
-const MAX_BODIES = 2;
+const MAX_BODIES = 4; // group games (freeze, X) see up to 4 players; duel and race use the 2 biggest
 
 // Add ?demo to the URL to play without a camera (fake bodies, keyboard/mouse).
 export const DEMO = new URLSearchParams(location.search).has("demo");
@@ -648,6 +648,114 @@ export const sfx = {
   },
 };
 
+// ---------- Music ----------
+// A synthesized dance loop (drums, bass, chords, a bouncy lead), for the
+// freeze game. It is scheduled a little ahead of time on the audio clock, so
+// it keeps a steady beat; stopping cuts it at once (that is the game!).
+
+const BPM = 124;
+const STEP = 60 / BPM / 4; // a 16th note, in seconds
+const mtof = (m) => 440 * 2 ** ((m - 69) / 12);
+// Chord progressions (MIDI notes); one is picked for each song.
+const SONGS = [
+  [[57, 60, 64], [53, 57, 60], [48, 52, 55], [55, 59, 62]], // Am F C G
+  [[48, 52, 55], [55, 59, 62], [57, 60, 64], [53, 57, 60]], // C G Am F
+  [[50, 53, 57], [58, 62, 65], [53, 57, 60], [48, 52, 55]], // Dm Bb F C
+];
+const LEAD = [0, 2, 1, 2, 0, 1, 2, 1, 0, 2, 1, 2, 2, 1, 0, 1]; // chord tone per 8th
+
+let bus = null, musicTimer = 0, musicStep = 0, musicNext = 0, song = SONGS[0];
+
+function tone(freq, at, dur, type, vol, dest = bus) {
+  const o = audio.createOscillator();
+  const g = audio.createGain();
+  o.type = type;
+  o.frequency.value = freq;
+  g.gain.setValueAtTime(0.0001, at);
+  g.gain.linearRampToValueAtTime(vol, at + 0.006);
+  g.gain.exponentialRampToValueAtTime(0.001, at + dur);
+  o.connect(g).connect(dest);
+  o.start(at);
+  o.stop(at + dur + 0.02);
+}
+
+function kick(at) {
+  const o = audio.createOscillator();
+  const g = audio.createGain();
+  o.frequency.setValueAtTime(150, at);
+  o.frequency.exponentialRampToValueAtTime(42, at + 0.16);
+  g.gain.setValueAtTime(0.9, at);
+  g.gain.exponentialRampToValueAtTime(0.001, at + 0.28);
+  o.connect(g).connect(bus);
+  o.start(at);
+  o.stop(at + 0.3);
+}
+
+function hiss(at, dur, freq, type, vol) {
+  if (!noiseBuf) {
+    noiseBuf = audio.createBuffer(1, audio.sampleRate, audio.sampleRate);
+    const d = noiseBuf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  }
+  const src = audio.createBufferSource();
+  src.buffer = noiseBuf;
+  const f = audio.createBiquadFilter();
+  f.type = type;
+  f.frequency.value = freq;
+  const g = audio.createGain();
+  g.gain.setValueAtTime(vol, at);
+  g.gain.exponentialRampToValueAtTime(0.001, at + dur);
+  src.connect(f).connect(g).connect(bus);
+  src.start(at, Math.random() * 0.5);
+  src.stop(at + dur + 0.02);
+}
+
+function playStep(i, t) {
+  const s = i % 16;
+  const chord = song[Math.floor(i / 16) % song.length];
+  if (s % 4 === 0) kick(t);
+  if (s === 4 || s === 12) hiss(t, 0.16, 1800, "bandpass", 0.35);  // clap
+  if (s % 4 === 2) hiss(t, 0.05, 8000, "highpass", 0.16);          // open hat
+  else if (s % 2 === 1) hiss(t, 0.03, 9000, "highpass", 0.06);     // closed hat
+  if ([0, 3, 6, 8, 10, 11, 14].includes(s)) tone(mtof(chord[0] - 24), t, STEP * 1.6, "triangle", 0.32);
+  if (s === 0 || s === 8) for (const n of chord) tone(mtof(n), t, STEP * 7, "sawtooth", 0.025);
+  if (s % 2 === 0) tone(mtof(chord[LEAD[(s / 2 + Math.floor(i / 16) * 3) % 16]] + 12), t, STEP * 0.9, "square", 0.05);
+}
+
+function scheduleMusic() {
+  while (musicNext < audio.currentTime + 0.15) {
+    playStep(musicStep++, musicNext);
+    musicNext += STEP;
+  }
+}
+
+export const music = {
+  get playing() { return !!bus; },
+  start() {
+    if (!audio || bus) return;
+    song = SONGS[Math.floor(Math.random() * SONGS.length)];
+    bus = audio.createGain();
+    bus.gain.value = 0.8;
+    bus.connect(audio.destination);
+    musicStep = 0;
+    musicNext = audio.currentTime + 0.05;
+    scheduleMusic();
+    musicTimer = setInterval(scheduleMusic, 25);
+  },
+  // Stop right away (with a record-scratch sound when scratch is true).
+  stop(scratch = false) {
+    clearInterval(musicTimer);
+    if (!bus) return;
+    const b = bus, t = audio.currentTime;
+    bus = null;
+    b.gain.cancelScheduledValues(t);
+    b.gain.setValueAtTime(b.gain.value, t);
+    b.gain.linearRampToValueAtTime(0, t + 0.04);
+    setTimeout(() => b.disconnect(), 400);
+    if (scratch) noise(260, { freq: 2400, to: 250, q: 3, vol: 0.45 });
+  },
+};
+
 // ---------- Banner, HUD, game-over screen ----------
 
 const ui = {
@@ -700,6 +808,7 @@ function countUp(el, text) {
 
 // extra: an optional element (e.g. a records table) shown under the text.
 // opts.win: a celebration (new record or a win): golden title.
+// opts.share: the text for "share result" (otherwise one is made from big).
 export function showOver(title, big, sub, extra, opts = {}) {
   banner("");
   ui.overTitle.textContent = title;
@@ -707,6 +816,7 @@ export function showOver(title, big, sub, extra, opts = {}) {
   ui.overSub.textContent = sub || "";
   ui.overExtra.replaceChildren(...(extra ? [extra] : []));
   ui.over.classList.toggle("win", !!opts.win);
+  ui.over.dataset.share = opts.share || "";
   ui.hud.hidden = true;
   ui.over.hidden = false;
 }

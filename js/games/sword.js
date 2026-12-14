@@ -16,6 +16,7 @@ import {
   input, pointer, recordKey,
 } from "../core.js";
 import { createGate } from "./gate.js";
+import * as scores from "../scores.js";
 import { fx } from "../fx.js";
 
 const gate = createGate();
@@ -44,7 +45,8 @@ const g = {
   flash: 0, boom: null, endAt: 0, msgUntil: 0, slashes: [], sparkAt: 0,
   best: 0, ftrail: [],
 };
-const loadBest = () => Number(localStorage.getItem(recordKey("best-sword"))) || 0;
+const SCORES = { legacy: "best-sword", unit: "פירות" };
+const loadBest = () => scores.best("sword", SCORES)?.v || 0;
 
 // ---------- Player & blades ----------
 
@@ -267,15 +269,13 @@ function updateHud() {
 
 function finish() {
   g.state = "over";
-  if (g.score > g.best) {
-    g.best = g.score;
-    localStorage.setItem(recordKey("best-sword"), String(g.best));
-  }
-  const record = g.score > 0 && g.score > g.prevBest;
+  const res = scores.submit("sword", g.score, SCORES);
+  g.best = Math.max(g.best, g.score);
+  const record = g.score > 0 && scores.isRecord(res);
   if (record) { fx.confetti(); sfx.record(); }
   showOver(
     record ? (g.boom ? "💣 בום! אבל שיא חדש 🏆" : "🏆 שיא חדש!") : g.boom ? "בום! חתכת פצצה 💣" : "המשחק נגמר",
-    `${g.score} פירות`, `השיא שלך: ${g.best}`, null, { win: record },
+    `${g.score} פירות`, `השיא: ${g.best}`, scores.overExtra("sword", res, SCORES), { win: record },
   );
 }
 
@@ -481,6 +481,7 @@ export const swordGame = {
   icon: "🗡️",
   accent: "#38bdf8",
   best: () => { const b = loadBest(); return b ? `🏆 ${b}` : ""; },
+  records: () => scores.table("sword", SCORES),
   touch: {
     players: "שחקן אחד · מגע",
     desc: "החליקו את האצבע מהר על המסך כדי לחתוך פירות. רק החלקה מהירה חותכת. פרי שנופל מוריד חיים, ופצצה אסור לחתוך!",

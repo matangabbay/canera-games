@@ -8,6 +8,16 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="משחקי מצלמה">
   <title>משחקי מצלמה</title>
+  <meta name="description" content="משחקי תנועה למסיבה: הטלפון מצלם אתכם, משקפים לטלוויזיה ומשחקים עם הגוף. או עם האצבע, בלי מצלמה.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://matangabbay.github.io/canera-games/">
+  <meta property="og:title" content="🎮 משחקי מצלמה – הגוף שלכם הוא השלט">
+  <meta property="og:description" content="10 משחקי תנועה לטלפון ולטלוויזיה: קפאו, שוער, חרב הפירות, מרוץ, דו-קרב ועוד. בלי התקנה, פותחים ומשחקים.">
+  <meta property="og:image" content="https://matangabbay.github.io/canera-games/og.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:locale" content="he_IL">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon-180.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -34,6 +44,9 @@
       </button>
     </div>
   </div>
+
+  <!-- How to play: shown while waiting for the start sign -->
+  <div id="howto" hidden></div>
 
   <!-- Messages (instructions, hit, miss) -->
   <div id="banner" hidden></div>
@@ -73,7 +86,11 @@
         <li>🏆 שיאים נפרדים למצב מגע</li>
       </ul>
       <div id="game-list"></div>
-      <div id="menu-extra"></div>
+      <div id="menu-extra">
+        <button class="small" id="btn-records">🏆 טבלאות שיאים</button>
+        <button class="small share" id="btn-share">📤 שתפו עם חברים</button>
+        <button class="small name" id="btn-name"></button>
+      </div>
       <p class="error" id="error" hidden></p>
       <p class="version" id="version"></p>
     </div>
@@ -94,6 +111,8 @@
     <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
     <div class="card">
       <h2 id="records-title"></h2>
+      <div class="choice tabs" id="records-tabs"></div>
+      <h3 id="records-game"></h3>
       <div id="records-body"></div>
       <button class="secondary" id="btn-records-close">סגור</button>
     </div>
@@ -109,6 +128,7 @@
       <div class="over-buttons">
         <button class="primary" id="btn-again">↻ שחק שוב</button>
         <button class="secondary" id="btn-menu">לתפריט המשחקים</button>
+        <button class="secondary share" id="btn-share-result">📤 שתפו תוצאה</button>
       </div>
     </div>
   </section>

@@ -16,6 +16,7 @@ import {
   input, pointer, pointerDelta, recordKey,
 } from "../core.js";
 import { createGate } from "./gate.js";
+import * as scores from "../scores.js";
 import { fx } from "../fx.js";
 
 const gate = createGate();
@@ -56,7 +57,8 @@ const g = {
   nextSpawn: 0, lastImpact: 0, lastStamp: -1, flashUntil: 0, msgUntil: 0, endAt: 0,
   recent: [], best: 0, ship: { x: 0, y: 0 },
 };
-const loadBest = () => Number(localStorage.getItem(recordKey("best-dodge"))) || 0;
+const SCORES = { legacy: "best-dodge", unit: "התחמקויות" };
+const loadBest = () => scores.best("dodge", SCORES)?.v || 0;
 const shipR = () => Math.min(view.W, view.H) * 0.035;
 
 // ---------- Touch mode ----------
@@ -264,13 +266,11 @@ function updateHud() {
 
 function finish() {
   g.state = "over";
-  if (g.score > g.best) {
-    g.best = g.score;
-    localStorage.setItem(recordKey("best-dodge"), String(g.best));
-  }
-  const record = g.score > 0 && g.score > g.prevBest;
+  const res = scores.submit("dodge", g.score, SCORES);
+  g.best = Math.max(g.best, g.score);
+  const record = g.score > 0 && scores.isRecord(res);
   if (record) { fx.confetti(); sfx.record(); }
-  showOver(record ? "🏆 שיא חדש!" : "המשחק נגמר", `${g.score} התחמקויות`, `השיא שלך: ${g.best}`, null, { win: record });
+  showOver(record ? "🏆 שיא חדש!" : "המשחק נגמר", `${g.score} התחמקויות`, `השיא: ${g.best}`, scores.overExtra("dodge", res, SCORES), { win: record });
 }
 
 // ---------- Drawing ----------
@@ -484,6 +484,7 @@ export const dodgeGame = {
   icon: "☄️",
   accent: "#fb923c",
   best: () => { const b = loadBest(); return b ? `🏆 ${b}` : ""; },
+  records: () => scores.table("dodge", SCORES),
   touch: {
     players: "שחקן אחד · מגע",
     desc: "גררו את האצבע על המסך כדי להזיז כדור זוהר. חפצים עפים אליו מכל כיוון: צאו מהקו המקווקו לפני שהם מגיעים!",

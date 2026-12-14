@@ -11,6 +11,7 @@ import {
   input, tapsSince, recordKey,
 } from "../core.js";
 import { createGate } from "./gate.js";
+import { playerName, nameBox } from "../scores.js";
 import { fx } from "../fx.js";
 
 const gate = createGate();
@@ -50,6 +51,13 @@ function allRecords() {
 function loadRecords(dist = DIST) {
   return allRecords().filter((r) => (r.dist ?? 100) === dist).sort((a, b) => a.ms - b.ms);
 }
+function renameRecord(id, name) {
+  const all = allRecords();
+  const r = all.find((x) => x.id === id);
+  if (!r) return;
+  r.name = name.trim().slice(0, 16);
+  localStorage.setItem(RECORDS_KEY(), JSON.stringify(all));
+}
 function saveRecord(rec) {
   const keep = LEVELS.flatMap(({ dist }) =>
     (dist === rec.dist ? [...loadRecords(dist), rec].sort((a, b) => a.ms - b.ms) : loadRecords(dist)).slice(0, 50));
@@ -70,7 +78,7 @@ function recordsTable(dist = DIST, highlight = []) {
   const table = document.createElement("table");
   table.className = "records";
   const head = table.createTHead().insertRow();
-  for (const h of ["#", "זמן (שנ')", "מרוץ", "תאריך"]) {
+  for (const h of ["#", "שם", "זמן (שנ')", "מרוץ", "תאריך"]) {
     const th = document.createElement("th");
     th.textContent = h;
     head.appendChild(th);
@@ -81,7 +89,7 @@ function recordsTable(dist = DIST, highlight = []) {
     if (highlight.includes(r.id)) tr.className = "mine";
     const medal = ["🥇", "🥈", "🥉"][i] || String(i + 1);
     const when = new Date(r.date).toLocaleDateString("he-IL", { day: "numeric", month: "numeric" });
-    for (const v of [medal, fmt(r.ms), r.mode === "solo" ? "לבד" : `תחרות ${r.who}`, when]) {
+    for (const v of [medal, r.name || "—", fmt(r.ms), r.mode === "solo" ? "לבד" : `תחרות ${r.who}`, when]) {
       tr.insertCell().textContent = v;
     }
   });
@@ -191,21 +199,36 @@ function finishRace() {
   const ids = [];
   const places = g.runners.map((r) => {
     if (r.finish == null) return null;
-    const rec = { id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, ms: r.finish, dist: DIST, date, mode: g.solo ? "solo" : "duel", who: r.emoji };
+    const rec = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, ms: r.finish, dist: DIST, date,
+      mode: g.solo ? "solo" : "duel", who: r.emoji, name: g.solo ? playerName() : "",
+    };
     ids.push(rec.id);
     return saveRecord(rec);
   });
-  const table = recordsTable(DIST, ids);
+  let table = recordsTable(DIST, ids);
 
   if (g.solo) {
     const r = g.runners[0];
-    if (r.finish == null) {
-      showOver("הזמן נגמר ⏱", `${Math.floor(r.dist)} מ'`, "נסו לרוץ מהר יותר כדי להגיע לסיום", table);
-    } else {
+    if (r.finish != null) {
+      // Name box above the table; typing renames this run.
+      const box = document.createElement("div");
+      box.className = "over-extra-box";
+      box.append(nameBox((name) => {
+        renameRecord(ids[0], name);
+        const t = recordsTable(DIST, ids);
+        table.replaceWith(t);
+        table = t;
+      }), table);
       const place = places[0];
       if (place === 1) { fx.confetti(); sfx.record(); }
-      showOver(place === 1 ? "🏆 שיא חדש!" : "🏁 סיימת!", `${fmt(r.finish)} שנ'`, `${DIST} מ' · מקום ${place} בטבלת השיאים`, table, { win: place === 1 });
+      showOver(place === 1 ? "🏆 שיא חדש!" : "🏁 סיימת!", `${fmt(r.finish)} שנ'`, `${DIST} מ' · מקום ${place} בטבלת השיאים`, box, {
+        win: place === 1,
+        share: `רצתי ${DIST} מטר ב-${fmt(r.finish)} שניות במרוץ 🏃 נסו לנצח אותי!`,
+      });
+      return;
     }
+    showOver("הזמן נגמר ⏱", `${Math.floor(r.dist)} מ'`, "נסו לרוץ מהר יותר כדי להגיע לסיום", table);
     return;
   }
   const done = g.runners.filter((r) => r.finish != null).sort((a, b) => a.finish - b.finish);
@@ -392,7 +415,7 @@ export const raceGame = {
   },
   players: "שחקן אחד או שניים",
   desc: "רצים במקום! ככל שמרימים ברכיים מהר יותר, הרץ על המסלול מהיר יותר. 25, 50 או 100 מטר, לבד נגד השעון או תחרות של שניים.",
-  records: { label: "🏆 שיאי מרוץ", title: "🏆 שיאי מרוץ", render: recordsScreen },
+  records: recordsScreen,
   options: {
     title: "🏃 בחרו מרחק",
     choices: () => LEVELS.map((lv) => ({

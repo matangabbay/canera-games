@@ -132,6 +132,19 @@ button { font-family: inherit; -webkit-tap-highlight-color: transparent; }
   100% { transform: translateX(-50%) scale(1); opacity: 1; }
 }
 
+/* How to play, at the top while waiting to start */
+#howto {
+  position: fixed; z-index: 2; pointer-events: none;
+  top: calc(max(12px, env(safe-area-inset-top)) + 54px); left: 50%; transform: translateX(-50%);
+  width: min(640px, 80vw); text-align: center;
+  font-size: 16px; font-weight: 500; line-height: 1.45; color: #e6e9f2;
+  background: rgba(7, 9, 18, .62); border: 1px solid var(--line); border-radius: 16px;
+  padding: 8px 16px; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  animation: fade .4s ease-out;
+}
+#howto[hidden] { display: none; }
+@media (orientation: landscape) and (max-height: 560px) { #howto { font-size: 13px; top: 52px; padding: 5px 12px; } }
+
 /* ---------- Overlays ---------- */
 .overlay {
   position: fixed;
@@ -290,8 +303,33 @@ body.touch-mode .cam-only, body:not(.touch-mode) .touch-only { display: none !im
 .game-best:empty { display: none; }
 
 .muted { color: var(--muted); margin: 10px 0 0; font-size: 17px; }
-#menu-extra { display: flex; justify-content: center; gap: 8px; margin-top: 12px; }
-#menu-extra:empty { display: none; }
+#menu-extra { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+button.small.share, button.secondary.share {
+  background: linear-gradient(180deg, rgba(37, 211, 102, .2), rgba(37, 211, 102, .07));
+  color: #bbf7d0; border-color: rgba(37, 211, 102, .35);
+}
+button.small.name {
+  background: rgba(255, 255, 255, .06); color: #dbe0ec; border-color: var(--line);
+  max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* Records: a tab per game */
+#records-tabs { flex-wrap: wrap; margin-bottom: 6px; }
+#records-tabs .seg { flex: 0 1 auto; font-size: 22px; padding: 6px 12px; }
+#records-game { margin: 8px 0 0; font-size: 18px; font-weight: 700; color: #dbe0ec; }
+
+/* Name for the results, on the game-over screen */
+.name-box {
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+  margin: 4px auto 8px; font-weight: 700; color: #dbe0ec;
+}
+.name-box input {
+  width: 170px; font: inherit; font-size: 17px; font-weight: 700; text-align: center;
+  color: #fff; background: rgba(255, 255, 255, .08);
+  border: 1px solid rgba(255, 255, 255, .22); border-radius: 12px; padding: 8px 10px;
+  outline: none;
+}
+.name-box input:focus { border-color: #a78bfa; box-shadow: 0 0 0 3px rgba(167, 139, 250, .35); }
 button.small {
   background: linear-gradient(180deg, rgba(250, 204, 21, .16), rgba(250, 204, 21, .06));
   color: #fde68a;
@@ -412,9 +450,9 @@ button.primary:active, button.secondary:active { transform: scale(.97); filter: 
   .tips { margin: 4px 0 6px; gap: 4px; }
   .tips li { font-size: 11px; padding: 2px 9px; }
   .seg { padding: 5px 12px; font-size: 13px; }
-  #game-list { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
-  .game-card { flex-direction: column; text-align: center; padding: 8px 8px; gap: 4px; border-radius: 16px; }
-  .game-icon { width: 40px; height: 40px; font-size: 22px; border-radius: 13px; }
+  #game-list { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+  .game-card { flex-direction: column; text-align: center; padding: 6px 6px; gap: 2px; border-radius: 16px; }
+  .game-icon { width: 34px; height: 34px; font-size: 19px; border-radius: 11px; }
   .game-title { font-size: 16px; }
   .game-players { font-size: 11px; }
   .game-desc { font-size: 10.5px; line-height: 1.3; }
@@ -428,7 +466,13 @@ button.primary:active, button.secondary:active { transform: scale(.97); filter: 
   h2, .over-card h2 { font-size: 24px; margin-bottom: 4px; }
   .big-score { font-size: 40px; margin: 2px 0; }
   .muted { font-size: 14px; margin-top: 4px; }
-  .over-buttons { grid-template-columns: 1fr 1fr; margin-top: 10px; }
+  .over-buttons { grid-template-columns: 1.2fr 1fr 1fr; margin-top: 10px; }
+  .name-box { margin: 0 auto 4px; }
+  .name-box input { padding: 5px 10px; font-size: 16px; }
+  #records-tabs .seg { font-size: 18px; padding: 3px 10px; }
+  #records-game { font-size: 15px; margin-top: 2px; }
+  /* Many games: compact cards, five in a row, without the descriptions */
+  .game-desc { display: none; }
   button.primary, button.secondary { padding: 10px; font-size: 18px; }
   #btn-options-back, #btn-records-close { margin-top: 8px; padding: 8px; }
   table.records { font-size: 13px; border-spacing: 0 2px; }
