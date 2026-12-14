@@ -20,7 +20,7 @@ import { reflexGame } from "./games/reflex.js";
 const GAMES = [xGame, freezeGame, dodgeGame, swordGame, keeperGame, raceGame, poseGame, fitnessGame, duelGame, reflexGame];
 
 // Shown at the bottom of the menu, to see which version is running.
-const VERSION = "2026-12-14 · 13";
+const VERSION = "2026-12-14 · 14";
 
 const ui = {
   records: $("records"), recordsTitle: $("records-title"), recordsBody: $("records-body"),
