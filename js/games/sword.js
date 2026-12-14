@@ -281,14 +281,66 @@ function finish() {
 
 // ---------- Drawing ----------
 
+// Each fruit is drawn once, upright, into a small image, and the image is
+// what gets rotated. Some iPhones skip color emoji drawn on a rotated
+// canvas (the fruit's glow showed with no fruit), and an upright drawing
+// avoids that. If the emoji still comes out blank, a plain painted fruit
+// takes its place.
+const SPRITE = 160;
+const sprites = new Map();
+if (DEMO) window.__spriteOf = (e) => spriteOf(e);
+
+function paintedFruit(c, e) {
+  const color = e === "💣" ? "#1f2937" : (FRUITS.find((f) => f.e === e)?.c || "#ef4444");
+  const m = SPRITE / 2, R = SPRITE * 0.38;
+  const body = c.createRadialGradient(m - R * 0.35, m - R * 0.35, R * 0.1, m, m, R);
+  body.addColorStop(0, "#ffffff");
+  body.addColorStop(0.25, color);
+  body.addColorStop(1, "#00000066");
+  c.fillStyle = color;
+  c.beginPath(); c.arc(m, m + 4, R, 0, Math.PI * 2); c.fill();
+  c.fillStyle = body;
+  c.beginPath(); c.arc(m, m + 4, R, 0, Math.PI * 2); c.fill();
+  if (e === "💣") {
+    c.strokeStyle = "#a16207"; c.lineWidth = 8;
+    c.beginPath(); c.moveTo(m + R * 0.4, m - R * 0.75); c.quadraticCurveTo(m + R * 0.8, m - R * 1.2, m + R * 1.0, m - R * 0.95); c.stroke();
+  } else {
+    c.fillStyle = "#16a34a";
+    c.beginPath(); c.ellipse(m + R * 0.3, m - R * 0.95, R * 0.35, R * 0.15, -0.5, 0, Math.PI * 2); c.fill();
+  }
+}
+
+function spriteOf(e) {
+  let cv = sprites.get(e);
+  if (cv) return cv;
+  cv = document.createElement("canvas");
+  cv.width = cv.height = SPRITE;
+  const c = cv.getContext("2d", { willReadFrequently: true });
+  c.font = `${SPRITE * 0.72}px ${EMOJI_FONT}`;
+  c.textAlign = "center";
+  c.textBaseline = "middle";
+  c.fillText(e, SPRITE / 2, SPRITE / 2 + SPRITE * 0.04);
+  // Blank, or a one-color box ("tofu"), means the emoji did not draw.
+  let drawn = 0;
+  try {
+    const px = c.getImageData(0, 0, SPRITE, SPRITE).data;
+    const seen = new Set();
+    for (let i = 3; i < px.length; i += 4 * 7) {
+      if (px[i] > 40) { drawn++; seen.add((px[i - 3] >> 5) * 64 + (px[i - 2] >> 5) * 8 + (px[i - 1] >> 5)); }
+    }
+    if (seen.size < 4) drawn = 0;
+  } catch { drawn = 1; }
+  if (!drawn) { c.clearRect(0, 0, SPRITE, SPRITE); paintedFruit(c, e); }
+  sprites.set(e, cv);
+  return cv;
+}
+
 function emoji(e, x, y, r, rot) {
+  const size = r * 2.6;
   ctx.save();
   ctx.translate(x, y);
   ctx.rotate(rot);
-  ctx.font = `${r * 1.9}px ${EMOJI_FONT}`;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(e, 0, r * 0.08);
+  ctx.drawImage(spriteOf(e), -size / 2, -size / 2, size, size);
   ctx.restore();
 }
 
@@ -437,6 +489,8 @@ export const swordGame = {
   desc: "חרב זוהרת ביד שמניפים. פירות נזרקים אליכם: הניפו את החרב וחתכו אותם. פרי שנופל שלם מוריד חיים, ופצצה אסור לחתוך!",
 
   start(now) {
+    for (const f of FRUITS) spriteOf(f.e); // draw the fruit images up front
+    spriteOf("💣");
     Object.assign(g, {
       state: "calibrate", score: 0, lives: START_LIVES, items: [], pieces: [], drops: [],
       blades: [null, null], trails: [[], []], waves: 0, flash: 0, boom: null, msgUntil: 0,

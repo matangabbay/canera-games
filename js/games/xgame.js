@@ -52,6 +52,10 @@ const rowOf = (p) => clamp(Math.floor((p.y / view.H) * g.rows), 0, g.rows - 1);
 const tileOf = (p) => rowOf(p) * g.cols + colOf(p);
 const inX = (p) => g.xs.has(tileOf(p));
 
+// From this score on the game turns "extreme": barely possible on purpose.
+const EXTREME = 20;
+const extreme = () => g.score >= EXTREME;
+
 function updateHud() {
   hud(`⭐ ${g.score}`, "❤️".repeat(Math.max(0, g.lives)) || "—");
 }
@@ -69,10 +73,16 @@ function duckPattern(pts) {
 // Scattered X tiles, always including the tiles the player stands in, while
 // keeping one clear vertical lane somewhere else so the round can be won.
 function scatterPattern(pts) {
-  const lane = g.round <= 5 ? 2 : 1;
+  const lane = g.round <= 5 && !extreme() ? 2 : 1;
   const playerCols = new Set(pts.map(colOf));
   const starts = [...Array(g.cols - lane + 1).keys()];
-  const free = starts.filter((s) => ![...Array(lane).keys()].some((k) => playerCols.has(s + k)));
+  // Extreme: the one clear column is as far from the player as the screen allows.
+  const gap = (st) => Math.min(...[...playerCols].map((c) => (c < st ? st - c : c >= st + lane ? c - st - lane + 1 : 0)));
+  let free = starts.filter((st) => gap(st) > 0);
+  if (extreme() && playerCols.size) {
+    const far = free.filter((st) => gap(st) >= 2);
+    if (far.length) free = far;
+  }
   const s = shuffle(free.length ? free : starts)[0];
   const isLane = (c) => c >= s && c < s + lane;
 
@@ -81,7 +91,9 @@ function scatterPattern(pts) {
 
   const xs = new Set(pts.map(tileOf).filter((t) => !isLane(t % g.cols)));
   const total = g.cols * g.rows;
-  const want = Math.min(candidates.length, Math.round(total * Math.min(0.6, 0.28 + g.round * 0.03)));
+  const want = extreme()
+    ? candidates.length // every tile but the clear column
+    : Math.min(candidates.length, Math.round(total * Math.min(0.6, 0.28 + g.round * 0.03)));
   for (const t of shuffle(candidates)) {
     if (xs.size >= want) break;
     xs.add(t);
@@ -92,15 +104,16 @@ function scatterPattern(pts) {
 // Touch mode: X everywhere except a few free tiles, never next to the finger.
 function touchPattern(p) {
   const total = g.cols * g.rows;
-  const free = Math.max(2, Math.round(total * (0.32 - 0.022 * (g.round - 1))));
+  const free = extreme() ? 1 : Math.max(2, Math.round(total * (0.32 - 0.022 * (g.round - 1))));
+  const minDist = extreme() ? 3 : 2;
   const pc = colOf(p), pr = rowOf(p);
   const far = [], near = [];
   for (let t = 0; t < total; t++) {
     if (t < g.cols) continue; // top row: under the score and buttons, never free
     const d = Math.max(Math.abs((t % g.cols) - pc), Math.abs(Math.floor(t / g.cols) - pr));
-    (d >= 2 ? far : near).push(t);
+    (d >= minDist ? far : near).push(t);
   }
-  const keep = new Set(shuffle(far).slice(0, free));
+  const keep = new Set(shuffle(far.length ? far : near).slice(0, free));
   const xs = new Set();
   for (let t = 0; t < total; t++) if (!keep.has(t)) xs.add(t);
   return xs;
@@ -109,13 +122,18 @@ function touchPattern(p) {
 function startRound(now) {
   g.round++;
   const landscape = view.W >= view.H;
+  const ex = extreme();
+  g.extreme = ex;
   if (input.touch) {
-    g.cols = landscape ? 8 : 5;
-    g.rows = landscape ? 5 : 8;
+    // Extreme: smaller tiles, one free tile far from the finger, ~0.6 s.
+    g.cols = landscape ? (ex ? 10 : 8) : ex ? 6 : 5;
+    g.rows = landscape ? (ex ? 6 : 5) : ex ? 10 : 8;
     g.xs = touchPattern(fingerPoint());
     g.duck = false;
     g.order = new Map(shuffle([...g.xs]).map((t, i) => [t, i]));
-    g.roundDur = Math.max(900, 2600 - (g.round - 1) * 110);
+    g.roundDur = ex
+      ? Math.max(600, 820 - (g.score - EXTREME) * 15)
+      : Math.max(900, 2600 - (g.round - 1) * 110);
     g.roundStart = now;
     g.lastTick = Math.ceil(g.roundDur / 1000);
     g.state = "play";
@@ -129,7 +147,7 @@ function startRound(now) {
   const pts = points(now);
   let xs = null;
   g.duck = false;
-  if (g.round >= 4 && pts.length && Math.random() < 0.3) {
+  if (g.round >= 4 && pts.length && Math.random() < (ex ? 0.4 : 0.3)) {
     xs = duckPattern(pts);
     g.duck = !!xs;
   }
@@ -137,7 +155,10 @@ function startRound(now) {
   // Pop-in order of the tiles (a quick ripple across the screen)
   g.order = new Map(shuffle([...g.xs]).map((t, i) => [t, i]));
 
-  g.roundDur = Math.max(2200, 5000 - (g.round - 1) * 150);
+  // Extreme: one clear column, everything else X, ~1.4 s to get there.
+  g.roundDur = ex
+    ? Math.max(1400, 1900 - (g.score - EXTREME) * 40)
+    : Math.max(2200, 5000 - (g.round - 1) * 150);
   g.roundStart = now;
   g.lastTick = Math.ceil(g.roundDur / 1000);
   g.state = "play";
@@ -169,9 +190,14 @@ function endRound(now) {
   g.good = good;
   g.resultAt = now;
   updateHud();
+  // Reaching the extreme score: announce it in the pause, not over the tiles.
+  if (good && g.score === EXTREME) {
+    msg = "🔥 מצב אקסטרים!";
+    fx.shake(10, 300);
+  }
   banner(msg, good ? "good" : "bad");
   g.state = "result";
-  g.resultUntil = now + (input.touch ? 850 : RESULT_MS);
+  g.resultUntil = now + (good && g.score === EXTREME ? 1600 : input.touch ? 850 : RESULT_MS);
 }
 
 function finish() {
@@ -217,7 +243,7 @@ export const xGame = {
 
   start(now) {
     g.best = loadBest();
-    Object.assign(g, { state: "calibrate", score: 0, lives: START_LIVES, round: 0, xs: new Set(), prevBest: g.best });
+    Object.assign(g, { state: "calibrate", score: 0, lives: START_LIVES, round: 0, xs: new Set(), prevBest: g.best, extreme: false });
     demo.bodies = demoBodies;
     gate.reset();
     updateHud();
@@ -259,9 +285,9 @@ export const xGame = {
 
       for (const t of g.xs) {
         const c = t % g.cols, r = Math.floor(t / g.cols);
-        const age = now - g.roundStart - (g.order.get(t) || 0) * (input.touch ? 6 : 28);
+        const age = now - g.roundStart - (g.order.get(t) || 0) * (g.extreme ? 0 : input.touch ? 6 : 28);
         if (age < 0) continue;
-        const k = Math.min(1, age / 260);
+        const k = Math.min(1, age / (g.extreme ? 90 : 260));
         // ease-out-back: a little overshoot
         const grow = 1 + 2.2 * Math.pow(k - 1, 3) + 1.2 * Math.pow(k - 1, 2);
         const sc = Math.max(0.01, grow * (1 - out));

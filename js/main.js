@@ -14,7 +14,7 @@ import { raceGame } from "./games/race.js";
 const GAMES = [xGame, dodgeGame, swordGame, raceGame, duelGame];
 
 // Shown at the bottom of the menu, to see which version is running.
-const VERSION = "2026-12-13 · 11";
+const VERSION = "2026-12-14 · 12";
 
 const ui = {
   records: $("records"), recordsTitle: $("records-title"), recordsBody: $("records-body"),
