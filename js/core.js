@@ -55,11 +55,14 @@ export const recordKey = (name) => (input.touch ? `${name}-touch` : name);
 // Finger on the screen (touch mode). x/y: where the main finger is (or was
 // last); dx/dy: how far it moved since the game last asked (pointerDelta);
 // taps: every finger that touched the screen, with its time.
-export const pointer = { down: false, x: 0, y: 0, dx: 0, dy: 0, taps: [], id: null, seen: false };
+// Each tap gets a number (seq): games read "the taps after number N", which
+// never drops or repeats a tap (frame times and event times can disagree by
+// a few milliseconds, so comparing times could do both).
+export const pointer = { down: false, x: 0, y: 0, dx: 0, dy: 0, taps: [], id: null, seen: false, seq: 0 };
 function onDown(e) {
   if (!input.touch) return;
   e.preventDefault();
-  pointer.taps.push({ x: e.clientX, y: e.clientY, t: performance.now() });
+  pointer.taps.push({ x: e.clientX, y: e.clientY, t: performance.now(), seq: ++pointer.seq });
   if (pointer.taps.length > 60) pointer.taps.splice(0, 30);
   if (pointer.id == null || !pointer.down) {
     // Keep getting this finger's moves even over the score pills or buttons.
@@ -88,9 +91,14 @@ export function pointerDelta() {
   pointer.dx = pointer.dy = 0;
   return d;
 }
-// Taps since a time (and forget older ones).
+// Taps since a time.
 export function tapsSince(t) {
   return pointer.taps.filter((p) => p.t > t);
+}
+// The number of the latest tap, and the taps after a number.
+export const tapSeq = () => pointer.seq;
+export function tapsAfter(seq) {
+  return pointer.taps.filter((p) => p.seq > seq);
 }
 export function resetPointer() {
   Object.assign(pointer, { down: false, dx: 0, dy: 0, taps: [], id: null, seen: false });

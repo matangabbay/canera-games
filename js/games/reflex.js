@@ -3,7 +3,7 @@
 // hundredths of a second (lower is better). Tapping too early, missing the
 // target or tapping a bomb adds a penalty.
 
-import { DEMO, view, ctx, bigText, sfx, banner, hud, showOver, tapsSince } from "../core.js";
+import { DEMO, view, ctx, bigText, sfx, banner, hud, showOver, tapsAfter, tapSeq } from "../core.js";
 import { createGate } from "./gate.js";
 import { fx } from "../fx.js";
 import * as scores from "../scores.js";
@@ -15,10 +15,12 @@ const MAX_MS = 1500;       // a target not tapped by then counts as this
 const PENALTY_MS = 150;    // tapping too early or off the target
 const BOMB_PENALTY = 500;  // tapping a bomb
 const BOMB_MS = 900;       // a bomb stays this long
+const HIT_PAD = 1.5;       // a tap this many radii from the center still hits
+const HIT_MIN = 34;        // ...and never less than this many pixels (fingers are wide)
 const SCORES = { low: true, unit: "ממוצע (שנ')", fmt: (v) => (v / 1000).toFixed(2) };
 
 const g = {
-  state: "calibrate", n: 0, times: [], penalty: 0, misses: 0, target: null, nextAt: 0, checkedAt: 0, msgUntil: 0,
+  state: "calibrate", n: 0, times: [], penalty: 0, misses: 0, target: null, nextAt: 0, seen: 0, msgUntil: 0,
 };
 
 const fmt = (ms) => (ms / 1000).toFixed(2);
@@ -50,7 +52,8 @@ function schedule(now, first = false) {
 function show(now) {
   const r = radius();
   const bomb = g.n >= 5 && Math.random() < 0.2 && !g.target?.bomb;
-  g.target = { ...place(r), r, t0: now, bomb };
+  // t0: frame time (for drawing); shown: the clock taps are stamped with.
+  g.target = { ...place(r), r, t0: now, shown: performance.now(), bomb };
 }
 
 function avg() {
@@ -68,7 +71,7 @@ function say(text, kind, now) {
 
 function hit(now, tapT) {
   const t = g.target;
-  const ms = Math.max(0, tapT - t.t0);
+  const ms = Math.max(0, tapT - t.shown);
   g.times.push(ms);
   g.n++;
   sfx.pop();
@@ -122,7 +125,7 @@ export const reflexGame = {
     if (g.state === "calibrate") {
       if (gate.update(now, true)) {
         g.state = "play";
-        g.checkedAt = now;
+        g.seen = tapSeq();
         schedule(now, true);
       }
       return;
@@ -130,9 +133,10 @@ export const reflexGame = {
     if (g.state !== "play") return;
     if (g.msgUntil && now > g.msgUntil) { banner(""); g.msgUntil = 0; }
 
-    for (const tap of tapsSince(g.checkedAt)) {
+    for (const tap of tapsAfter(g.seen)) {
+      g.seen = tap.seq;
       const t = g.target;
-      if (!t || tap.t < t.t0) {
+      if (!t) {
         g.penalty += PENALTY_MS;
         sfx.bad();
         fx.text(`+${fmt(PENALTY_MS)}`, tap.x, tap.y, "#fb7185", 0.06);
@@ -140,8 +144,9 @@ export const reflexGame = {
         continue;
       }
       const d = Math.hypot(tap.x - t.x, tap.y - t.y);
+      const reach = Math.max(t.r * HIT_PAD, HIT_MIN);
       if (t.bomb) {
-        if (d <= t.r * 1.3) {
+        if (d <= reach) {
           g.penalty += BOMB_PENALTY;
           g.target = null;
           sfx.bang();
@@ -153,14 +158,13 @@ export const reflexGame = {
         }
         continue;
       }
-      if (d <= t.r * 1.3) { hit(now, tap.t); if (g.state !== "play") return; }
+      if (d <= reach) { hit(now, tap.t); if (g.state !== "play") return; }
       else {
         g.penalty += PENALTY_MS;
         sfx.tick();
         fx.text(`+${fmt(PENALTY_MS)}`, tap.x, tap.y, "#fb7185", 0.05);
       }
     }
-    g.checkedAt = now;
 
     const t = g.target;
     if (!t && now >= g.nextAt) show(now);

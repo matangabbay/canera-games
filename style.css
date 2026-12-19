@@ -56,7 +56,8 @@ button { font-family: inherit; -webkit-tap-highlight-color: transparent; }
   z-index: 2;
 }
 #hud[hidden] { display: none; }
-.hud-group { display: flex; gap: 10px; align-items: center; pointer-events: auto; }
+.hud-group { display: flex; gap: 10px; align-items: center; pointer-events: none; }
+.hud-group .icon-btn { pointer-events: auto; } /* only the buttons catch taps */
 .pill {
   background: linear-gradient(180deg, rgba(30, 35, 58, .78), rgba(12, 15, 28, .78));
   border: 1px solid var(--line);

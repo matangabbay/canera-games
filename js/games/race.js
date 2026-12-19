@@ -8,7 +8,7 @@
 
 import {
   DEMO, view, ctx, bodies, poseStamp, torso, demo, fakeBody, drawSkeleton, bigText, FONT, EMOJI_FONT, sfx, banner, hud, showOver,
-  input, tapsSince, recordKey,
+  input, tapsAfter, tapSeq, recordKey,
 } from "../core.js";
 import { createGate } from "./gate.js";
 import { playerName, nameBox } from "../scores.js";
@@ -180,7 +180,7 @@ function startRace(now) {
   g.lastFrame = now;
   g.state = "race";
   banner(input.touch ? "👆 הקישו מהר!" : "רוצו! 🏃💨", "good");
-  g.lastTap = now;
+  g.lastTap = tapSeq();
   setTimeout(() => { if (g.state === "race") banner(""); }, 1200);
   sfx.bang();
   fx.flash("255,255,255", 0.4, 300);
@@ -450,12 +450,12 @@ export const raceGame = {
 
     if (input.touch && g.state === "race") {
       const r = g.runners[0];
-      for (const tap of tapsSince(g.lastTap)) {
+      for (const tap of tapsAfter(g.lastTap)) {
+        g.lastTap = tap.seq;
         if (r.finish != null) break;
         r.steps.push(tap.t);
         fx.ring(tap.x, tap.y, "#60a5fa", 8, Math.min(view.W, view.H) * 0.09, 300, 5);
       }
-      g.lastTap = now;
     }
     const dt = Math.min(0.1, (now - g.lastFrame) / 1000);
     g.lastFrame = now;
