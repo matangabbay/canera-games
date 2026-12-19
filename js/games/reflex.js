@@ -3,7 +3,7 @@
 // hundredths of a second (lower is better). Tapping too early, missing the
 // target or tapping a bomb adds a penalty.
 
-import { DEMO, view, ctx, bigText, sfx, banner, hud, showOver, tapsAfter, tapSeq } from "../core.js";
+import { DEMO, view, ctx, bigText, sfx, banner, hud, showOver, tapsAfter, tapSeq, underHud } from "../core.js";
 import { createGate } from "./gate.js";
 import { fx } from "../fx.js";
 import * as scores from "../scores.js";
@@ -33,13 +33,17 @@ function radius() {
 
 function place(r) {
   const { W, H } = view;
-  const top = 70 + r, pad = r + 10;
+  const pad = r + 10, top = 16 + r;
+  // Far from the last target, and never under the score or the ✕ button
+  // (the ring around the target reaches r + 8, a finger a bit more).
+  const near = (x, y) => g.last && Math.hypot(x - g.last.x, y - g.last.y) < Math.min(W, H) * 0.35;
   let x, y, tries = 0;
   do {
     x = rnd(pad, W - pad);
     y = rnd(top, H - pad);
     tries++;
-  } while (g.last && Math.hypot(x - g.last.x, y - g.last.y) < Math.min(W, H) * 0.35 && tries < 20);
+  } while ((underHud(x, y, r + 10, 14) || (tries < 25 && near(x, y))) && tries < 60);
+  if (underHud(x, y, r + 10, 14)) { x = W / 2; y = H * 0.6; }
   g.last = { x, y };
   return { x, y };
 }

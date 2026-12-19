@@ -20,7 +20,7 @@ import { reflexGame } from "./games/reflex.js";
 const GAMES = [xGame, freezeGame, dodgeGame, swordGame, keeperGame, raceGame, poseGame, fitnessGame, duelGame, reflexGame];
 
 // Shown at the bottom of the menu, to see which version is running.
-const VERSION = "2026-12-19 · 15";
+const VERSION = "2026-12-19 · 16";
 
 const ui = {
   records: $("records"), recordsTitle: $("records-title"), recordsBody: $("records-body"),
@@ -278,7 +278,22 @@ ui.again.addEventListener("click", () => {
   showHowto(current);
 });
 ui.toMenu.addEventListener("click", showMenu);
-ui.exit.addEventListener("click", showMenu);
+// In touch mode the ✕ is easy to hit by accident in the middle of a game
+// (fast tapping, a target near it): the first tap only asks, the second exits.
+let exitAskedAt = 0, exitTimer = 0;
+ui.exit.addEventListener("click", () => {
+  const playing = current && ui.over.hidden;
+  if (input.touch && playing && performance.now() - exitAskedAt > 2500) {
+    exitAskedAt = performance.now();
+    ui.exit.classList.add("ask");
+    clearTimeout(exitTimer);
+    exitTimer = setTimeout(() => ui.exit.classList.remove("ask"), 2500);
+    return;
+  }
+  exitAskedAt = 0;
+  ui.exit.classList.remove("ask");
+  showMenu();
+});
 ui.flip.addEventListener("click", async () => {
   if (DEMO) return;
   setFacing(camera.facing === "user" ? "environment" : "user");

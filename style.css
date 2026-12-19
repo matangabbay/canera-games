@@ -94,6 +94,14 @@ button { font-family: inherit; -webkit-tap-highlight-color: transparent; }
   transition: transform .15s, background .15s;
 }
 .icon-btn[hidden] { display: none; }
+#btn-exit { position: relative; }
+#btn-exit.ask { background: #dc2626; border-color: #fca5a5; }
+#btn-exit.ask::after {
+  content: "לחצו שוב ליציאה";
+  position: absolute; top: calc(100% + 6px); right: 0;
+  white-space: nowrap; font: 600 13px/1 Rubik, system-ui, sans-serif; color: #fff;
+  background: rgba(220, 38, 38, .92); padding: 6px 10px; border-radius: 10px;
+}
 .icon-btn:active { transform: scale(.9); background: rgba(255, 255, 255, .15); }
 .icon-btn svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
 

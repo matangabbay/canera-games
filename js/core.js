@@ -100,6 +100,22 @@ export const tapSeq = () => pointer.seq;
 export function tapsAfter(seq) {
   return pointer.taps.filter((p) => p.seq > seq);
 }
+// Screen areas covered by the score pills and the buttons at the top (CSS px,
+// grown by pad), so games can keep things to tap away from them.
+export function hudRects(pad = 0) {
+  const hud = document.getElementById("hud");
+  if (!hud || hud.hidden) return [];
+  return [...hud.querySelectorAll(".pill, .icon-btn")]
+    .filter((e) => !e.hidden && e.getClientRects().length)
+    .map((e) => {
+      const r = e.getBoundingClientRect();
+      return { x0: r.left - pad, y0: r.top - pad, x1: r.right + pad, y1: r.bottom + pad };
+    });
+}
+// Would a circle at x, y with radius r touch the score or the buttons?
+export function underHud(x, y, r = 0, pad = 12) {
+  return hudRects(pad).some((q) => x + r > q.x0 && x - r < q.x1 && y + r > q.y0 && y - r < q.y1);
+}
 export function resetPointer() {
   Object.assign(pointer, { down: false, dx: 0, dy: 0, taps: [], id: null, seen: false });
 }
